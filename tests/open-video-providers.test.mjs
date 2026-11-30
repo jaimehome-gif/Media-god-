@@ -30,3 +30,12 @@ test("provider errors isolated, no credentials, bounded searches",async()=>{
   }});
   assert.equal(result.rows.length,1);assert.equal(result.failed.length,2);assert.equal(calls.length,3);
 });
+
+test("selecting one Play provider searches only that provider",async()=>{
+  const calls=[];
+  const result=await searchOpenVideo("Open film",{provider:"Wikimedia Commons",fetcher:async(url,opts)=>{
+    calls.push(String(url));assert.equal(opts.credentials,"omit");return {ok:true,json:async()=>wiki};
+  }});
+  assert.equal(calls.length,1);assert.ok(calls[0].startsWith("https://commons.wikimedia.org/"));
+  assert.equal(result.rows.length,1);assert.deepEqual(result.failed,[]);
+});
