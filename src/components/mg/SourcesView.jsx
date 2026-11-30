@@ -29,6 +29,7 @@ import { base44 } from "@/api/base44Client";
 import { usePlayer } from "@/components/mg/PlayerProvider";
 import PersonalMoviSource, { canOpenPersonalMovi } from "@/components/mg/PersonalMoviSource";
 import PersonalServerMovi from "@/components/mg/PersonalServerMovi";
+import OpenVideoSources from "@/components/mg/OpenVideoSources";
 import {
   addCustomLiveSource,
   addMediaServer,
@@ -1013,6 +1014,7 @@ export default function SourcesView() {
       </div>
 
       <PersonalMoviSource />
+      <OpenVideoSources />
 
       {(message || error) && (
         <div
