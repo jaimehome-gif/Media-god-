@@ -2,8 +2,8 @@ import React, {useEffect,useRef,useState} from "react";
 import {searchOpenVideo} from "./openVideoProviders.js";
 import {canOpenPersonalMovi} from "./PersonalMoviSource.jsx";
 
-export default function OpenVideoSources(){
-  const [query,setQuery]=useState("");
+export default function OpenVideoSources({initialQuery="",provider=""}={}){
+  const [query,setQuery]=useState(initialQuery);
   const [rows,setRows]=useState([]);
   const [busy,setBusy]=useState(false);
   const [status,setStatus]=useState("");
@@ -19,7 +19,7 @@ export default function OpenVideoSources(){
     const timer=setTimeout(()=>c.abort(),15000);
     setRows([]);setActive(null);setBusy(true);setStatus("Searching open-licensed media…");
     try{
-      const result=await searchOpenVideo(query,{signal:c.signal});
+      const result=await searchOpenVideo(query,{signal:c.signal,provider});
       if(request.current!==c)return;
       if(c.signal.aborted){setStatus("Search timed out. Try again.");return;}
       setRows(result.rows);
@@ -37,8 +37,8 @@ export default function OpenVideoSources(){
     setActive({row,file});setStatus("Checking selected file. Press Play and confirm picture and sound.");
   };
   return <section className="mt-5 rounded-2xl border border-white/10 bg-mg-card p-4 sm:p-5" data-mg-open-video-sources="true">
-    <h2 className="font-bold text-white">Open video sources</h2>
-    <p className="mt-2 text-sm text-white/70">Search Wikimedia Commons, Internet Archive and Framatube (PeerTube) for explicitly open-licensed files. These sources are separate from Combined Debrid. Search terms are sent to the providers.</p>
+    <h2 className="font-bold text-white">{provider||"Open video sources"}</h2>
+    <p className="mt-2 text-sm text-white/70">Search explicitly open-licensed files. Results are not guaranteed to match the film or episode; check the original item and credits before playing. Search terms are sent to the selected provider(s).</p>
     <form onSubmit={search} className="mt-3 flex gap-2">
       <input aria-label="Search open video sources" value={query} onChange={e=>setQuery(e.target.value)} maxLength={80} placeholder="Search open films and videos" className="min-w-0 flex-1 rounded bg-black/40 p-2 text-white"/>
       <button disabled={busy||query.trim().length<2} className="rounded bg-mg-green p-2 font-semibold text-black disabled:opacity-40">{busy?"Searching…":"Search"}</button>
