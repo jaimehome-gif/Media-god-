@@ -62,7 +62,7 @@ const get = async (url,signal,fetcher) => {
   if(!res.ok)throw Error("Provider unavailable");
   return res.json();
 };
-export async function searchOpenVideo(query,{signal,fetcher=fetch}={}) {
+export async function searchOpenVideo(query,{signal,fetcher=fetch,provider}={}) {
   const q=text(query).replace(/[^\p{L}\p{N} -]/gu," ").replace(/\s+/g," ").trim().slice(0,80);
   if(q.length<2)return {rows:[],failed:[]};
   const commons = async ()=>{
@@ -86,6 +86,8 @@ export async function searchOpenVideo(query,{signal,fetcher=fetch}={}) {
     if(all.length&&all.every(x=>x.status==="rejected"))throw Error("PeerTube metadata unavailable");
     return all.flatMap(x=>x.status==="fulfilled"&&x.value?[x.value]:[]);
   };
-  const all=await Promise.allSettled([commons(),archive(),peer()]);
-  return {rows:all.flatMap(x=>x.status==="fulfilled"?x.value:[]),failed:OPEN_PROVIDERS.filter((_,i)=>all[i].status==="rejected")};
+  const jobs=[commons,archive,peer];
+  const selected=OPEN_PROVIDERS.map((name,i)=>({name,run:jobs[i]})).filter(x=>!provider||x.name===provider);
+  const all=await Promise.allSettled(selected.map(x=>x.run()));
+  return {rows:all.flatMap(x=>x.status==="fulfilled"?x.value:[]),failed:selected.filter((_,i)=>all[i].status==="rejected").map(x=>x.name)};
 }
