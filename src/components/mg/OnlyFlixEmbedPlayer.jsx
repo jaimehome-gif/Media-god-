@@ -19,6 +19,9 @@ import CastButton from "@/components/mg/CastButton";
 import { supportsLegacyBoxWebPlayer } from "@/components/mg/legacyBoxWebPlayer";
 import { initialFireTvScraper } from "@/components/mg/fireTvScraperRecovery";
 import SafeEmbedStage from "@/components/mg/SafeEmbedStage";
+import OpenVideoSources from "./OpenVideoSources.jsx";
+import { canOpenPersonalMovi } from "./PersonalMoviSource.jsx";
+import { OPEN_PROVIDERS } from "./openVideoProviders.js";
 import {
   buildVidRiftEpisodeEmbedUrl,
   buildStellarEpisodeEmbedUrl,
@@ -165,6 +168,15 @@ export default function OnlyFlixEmbedPlayer({ url, title, media, onBack, onOpenS
       completeSources: [candidate],
     });
   };
+  // Extra manual website choices only. Keep the original fallback arrays,
+  // initial selection and native provider navigation unchanged.
+  const openVideoIndex = ["open-commons","open-archive","open-peertube"].indexOf(activeEpisodePlayer);
+  const showOpenProviders = canOpenPersonalMovi() && !isFireTv &&
+    ["movie","tv"].includes(media?.mediaType);
+  const openVideoProvider = showOpenProviders && openVideoIndex >= 0 ? OPEN_PROVIDERS[openVideoIndex] : "";
+  const openVideoQuery = vylaType === "tv" && vylaReady
+    ? String(title || "").slice(0,60)+" S"+vylaSeason+" E"+vylaEpisode
+    : String(title || "").slice(0,80);
   const chosen = activeBackups.find((item) => item.id === activeEpisodePlayer);
   const selectedUrl = chosen?.url || url;
   const legacyBox = supportsLegacyBoxWebPlayer(isFireTv, globalThis.navigator?.userAgent);
@@ -224,7 +236,7 @@ export default function OnlyFlixEmbedPlayer({ url, title, media, onBack, onOpenS
   useEffect(() => {
     setOpenError("");
   }, [selectedUrl, activeEpisodePlayer]);
-  const providerLabel = chosen?.label || "OnlyFlix";
+  const providerLabel = openVideoProvider || chosen?.label || "OnlyFlix";
   const lastProviderError = useRef("");
   const copyPlaybackReport = async () => {
     const model = /;\s*([^;()]+?)\s+Build\//i.exec(navigator.userAgent)?.[1];
@@ -269,7 +281,7 @@ export default function OnlyFlixEmbedPlayer({ url, title, media, onBack, onOpenS
   useEffect(() => {
     // Cross-origin iframes cannot report actual video playback. Never change
     // a loaded page on a timer: only auto-advance a failed/stalled page load.
-    if (testingBox || activeEpisodePlayer === "vyla") return undefined;
+    if (openVideoProvider || testingBox || activeEpisodePlayer === "vyla") return undefined;
     iframeLoadedRef.current = false;
     handledFailureRef.current = false;
     const timeout = window.setTimeout(() => {
@@ -278,7 +290,7 @@ export default function OnlyFlixEmbedPlayer({ url, title, media, onBack, onOpenS
       advanceAfterFailure();
     }, WEB_FALLBACK_LOAD_TIMEOUT_MS);
     return () => window.clearTimeout(timeout);
-  }, [activeEpisodePlayer, selectedUrl, advanceAfterFailure, testingBox, providerLabel]);
+  }, [activeEpisodePlayer, selectedUrl, advanceAfterFailure, testingBox, providerLabel, openVideoProvider]);
 
   useEffect(() => {
     if (activeEpisodePlayer !== "vyla" || !autoRecovery ||
@@ -357,6 +369,7 @@ export default function OnlyFlixEmbedPlayer({ url, title, media, onBack, onOpenS
             data-mg-try-next-web-source="true"
             onClick={() => {
               handledFailureRef.current = false;
+              if(openVideoProvider){setAutoRecovery(false);setActiveEpisodePlayer(firstFireTvScraper);return;}
               advanceAfterFailure();
             }}
             className="inline-flex min-h-11 shrink-0 items-center rounded-lg border border-white/20 bg-white/10 px-3 text-xs font-semibold hover:bg-white/20 focus:outline-none focus:ring-2 focus:ring-mg-green"
@@ -415,7 +428,7 @@ export default function OnlyFlixEmbedPlayer({ url, title, media, onBack, onOpenS
           <span className="hidden shrink-0 text-xs text-white/50 sm:block">{testingBox ? "Media God test · Android WebView" : legacyBox ? providerLabel + " · Android WebView" : providerLabel + " web player"}</span>
         </div>
 
-        {activeBackups.length > 1 && (
+        {(activeBackups.length > 1 || showOpenProviders) && (
           <nav
             data-mg-episode-player-backups={tvBackups.length ? "true" : undefined}
             data-mg-movie-player-backups={movieBackups.length ? "true" : undefined}
@@ -485,11 +498,23 @@ export default function OnlyFlixEmbedPlayer({ url, title, media, onBack, onOpenS
                 className={`min-h-10 shrink-0 rounded-lg border px-3 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-mg-green ${activeEpisodePlayer === "vyla" ? "border-mg-green/70 bg-mg-green/20 text-mg-green" : "border-white/15 bg-white/5 text-white hover:bg-white/15"}`}
               >Vyla (test)</button>
             )}
+            {showOpenProviders && OPEN_PROVIDERS.map((name,index)=>{
+              const id=["open-commons","open-archive","open-peertube"][index];
+              return <button key={id} type="button" data-mg-open-video-provider={id}
+                aria-pressed={activeEpisodePlayer===id}
+                onClick={()=>{setAutoRecovery(false);setActiveEpisodePlayer(id);}}
+                className={"min-h-10 shrink-0 rounded-lg border px-3 text-xs font-semibold focus-visible:ring-2 focus-visible:ring-mg-green "+(activeEpisodePlayer===id?"border-mg-green/70 bg-mg-green/20 text-mg-green":"border-white/15 bg-white/5 text-white hover:bg-white/15")}
+              >{name}</button>;
+            })}
           </nav>
         )}
         {openError && <p role="status" className="p-2 text-sm text-white">{openError}</p>}
         <SafeEmbedStage>
-          {activeEpisodePlayer === "vyla" ? (
+          {openVideoProvider ? (
+            <div className="h-full w-full overflow-y-auto p-2" data-mg-open-video-play-panel="true">
+              <OpenVideoSources key={openVideoProvider+":"+openVideoQuery} provider={openVideoProvider} initialQuery={openVideoQuery}/>
+            </div>
+          ) : activeEpisodePlayer === "vyla" ? (
             <div data-mg-vyla-source-panel="true" className="h-full w-full overflow-y-auto p-4 sm:p-6">
               <h3 className="mb-2 text-base font-bold">Vyla (test) · {vylaType === "tv" ? `S${vylaSeason} E${vylaEpisode}` : "Film"}</h3>
               <p className="mb-4 text-xs text-white/60">
