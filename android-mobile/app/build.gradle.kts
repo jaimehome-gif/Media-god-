@@ -20,7 +20,7 @@ android {
         buildConfigField(
             "String",
             "MEDIA_GOD_URL",
-            "\"https://underworldhub.co.uk/\""
+            "\"https://www.underworldhub.co.uk/\""
         )
     }
 
