@@ -1,0 +1,68 @@
+name: Fire TV signing diagnostic (isolated)
+on:
+  push:
+    branches: ["fix/firetv-legacy-signing-continuity"]
+    paths:
+      - "support/firetv-signing-check/**"
+      - ".github/workflows/firetv-signing-check.yml"
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@v3
+      - run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+      - run: gradle -p support/firetv-signing-check assembleDebug --stacktrace
+      - name: Verify isolated package and permissions
+        run: |
+          set -euo pipefail
+          apk=support/firetv-signing-check/build/outputs/apk/debug/firetv-signing-check-debug.apk
+          if [ ! -f "$apk" ]; then
+            apk=$(find support/firetv-signing-check/build/outputs/apk/debug -maxdepth 1 -name '*.apk' -print -quit)
+          fi
+          test -f "$apk"
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          "$tools/apksigner" verify --min-sdk-version 21 --verbose "$apk"
+          "$tools/aapt" dump badging "$apk" | grep -F "package: name='com.mediagod.signingcheck'"
+          "$tools/aapt" dump permissions "$apk" > permissions.txt
+          if grep -q 'uses-permission:' permissions.txt; then
+            echo "Diagnostic must request no permissions"
+            exit 1
+          fi
+          cp "$apk" Media-God-Signing-Check.apk
+          sha256sum Media-God-Signing-Check.apk > SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Media-God-Signing-Check
+          path: |
+            Media-God-Signing-Check.apk
+            SHA256SUMS.txt
+          if-no-files-found: error
+  publish-diagnostic:
+    needs: build
+    if: github.ref == 'refs/heads/fix/firetv-legacy-signing-continuity' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Media-God-Signing-Check
+      - name: Publish only the separate read-only diagnostic
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sha256sum -c SHA256SUMS.txt
+          tag="firetv-signing-check-${GITHUB_SHA:0:12}"
+          gh release create "$tag" Media-God-Signing-Check.apk SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false --title "Fire TV read-only signing check" --notes "Separate diagnostic package com.mediagod.signingcheck. No permissions. Does not replace or uninstall Media God. Photograph its certificate result. Not a Media God update."
