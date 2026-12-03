@@ -59,3 +59,12 @@ device logs and are not automatically collected by this feature.
 
 Automated checks protect common regressions but cannot prove every provider
 or device will work: record real-device test outcomes before public rollout.
+
+
+## Legacy Fire TV repository migration
+A successful signature check against the current release key does not prove that a historical installation used that key. For an in-place upgrade from Fire TV 1.4.26, obtain a trusted copy of that original installed APK (not a later release), then run `python3 scripts/check-firetv-upgrade.py original.apk candidate.apk`. Run `python3 scripts/check-firetv-upgrade.py --self-test` to exercise the preflight logic. A signer mismatch requires recovery of the matching original signing key or a supported signing lineage; it must not be treated as a download or storage issue. Do not change package identity, uninstall, reset data, bypass OS verification, or publish an unverified migration build. Matching metadata is only a preflight; install the signed candidate over the original version on a test device before announcing a recovery release.
+
+### Read-only device diagnosis
+With Android platform tools installed and an already authorized ADB device connection, run `python3 scripts/check-firetv-upgrade.py --device <ADB_SERIAL>` (optionally `--expected-version 1.4.26` if that is the installed version). Add `--compare-candidate candidate.apk` to compare against an actual candidate. The tool reads only the installed base APK into a temporary folder and reports public certificate digests. It does not connect to an address on its own, change device settings, install, uninstall, or clear app data.
+
+Archive audit (3 December 2026): four library Fire TV APK copies (two early files and MINIX 1.4.127/1.4.128) contain three distinct certificate fingerprints in their v1 certificate blocks. None matches the recovered keystore's public certificate pinned by the current release verifier. This is certificate-block inspection, not full APK signature verification. The exact installed APK must still be examined; these files cannot establish its signer. Do not infer signing identity from the version name, release tag or repository name.

@@ -269,7 +269,7 @@ export default function FireTvAppUpdateNotice({ enabled = true }) {
             </p>
             <h2 className="mt-1 text-xl font-bold text-white">
               {signatureMigration
-                ? "One-time Fire TV signing migration required"
+                ? "Fire TV signing compatibility check required"
                 : legacySignatureCheckError
                   ? `Media God Fire TV ${release.versionName || "update"} is ready`
                   : migration
@@ -278,7 +278,7 @@ export default function FireTvAppUpdateNotice({ enabled = true }) {
             </h2>
             <p className="mt-2 text-sm leading-6 text-white/70">
               {signatureMigration
-                ? "Media God read both signing identities and they are genuinely different, so Fire OS cannot replace this installation in place."
+                ? "The update has a different signing identity. Keep your existing Media God installation and data. A compatible update must be signed with the original key."
                 : legacySignatureCheckError
                   ? "Do not uninstall Media God. Fire TV 1.4.9 can falsely report a signing mismatch when Fire OS does not expose the downloaded APK certificate to the old updater. Install the new APK over the top and let Fire OS perform the final signature check."
                   : migration
@@ -370,7 +370,7 @@ export default function FireTvAppUpdateNotice({ enabled = true }) {
             <div className="flex items-center gap-2 text-sm font-bold text-white">
               <Download className="h-5 w-5 text-mg-green" />
               {signatureMigration
-                ? "One-time clean reinstall"
+                ? "Keep your existing installation"
                 : legacySignatureCheckError
                   ? "Install over the current 1.4.9 app"
                   : "One-time Downloader install"}
@@ -379,13 +379,13 @@ export default function FireTvAppUpdateNotice({ enabled = true }) {
             {signatureMigration ? (
               <ol className="mt-3 space-y-2 text-sm leading-5 text-white/75">
                 <li>
-                  <span className="font-bold text-white">1.</span> On Fire TV, open Settings → Applications → Manage Installed Applications → Media God Fire TV and choose Uninstall.
+                  <span className="font-bold text-white">1.</span> Do not uninstall Media God Fire TV or clear its data.
                 </li>
                 <li>
-                  <span className="font-bold text-white">2.</span> Open Downloader and enter the new code below. Do not use the old 4372217 code for this reinstall.
+                  <span className="font-bold text-white">2.</span> Contact Media God support with the installed app version and the signing error. The release team must verify the original certificate.
                 </li>
                 <li>
-                  <span className="font-bold text-white">3.</span> Install Media God Fire TV {release.versionName || "the latest version"} and sign in again if Fire TV asks you to.
+                  <span className="font-bold text-white">3.</span> Use Later to continue using the existing app until a compatible update is available.
                 </li>
               </ol>
             ) : legacySignatureCheckError ? (
@@ -411,6 +411,7 @@ export default function FireTvAppUpdateNotice({ enabled = true }) {
               </ol>
             )}
 
+            {!signatureMigration && (
             <div
               className={`my-3 rounded-xl border-2 border-mg-green bg-black px-4 py-4 text-center font-mono font-black text-mg-green ${
                 downloaderCode
@@ -425,10 +426,11 @@ export default function FireTvAppUpdateNotice({ enabled = true }) {
             >
               {downloaderCode || downloaderAddress}
             </div>
+            )}
 
             <p className="text-xs leading-5 text-white/50">
               {signatureMigration
-                ? "The old 4372217 Downloader code has been retired. Use the new code above for the current Fire TV release. Uninstalling clears local Fire TV app data, so you may need to sign in again. After this clean install, future updates can use Update now normally."
+                ? "Changing repository does not change Android's signing requirements. A different certificate cannot be fixed by downloading the same APK again."
                 : legacySignatureCheckError
                   ? "The official Media God Fire TV 1.4.9 and 1.4.10 releases use the same permanent signing certificate. This route keeps the existing app and data. Only if Fire OS itself refuses the replacement as incompatible would a clean reinstall actually be necessary."
                   : "Install this signed version once. Future Media God Fire TV updates can then use the in-app Update now button."}
