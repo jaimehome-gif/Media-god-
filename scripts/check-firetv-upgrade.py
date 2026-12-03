@@ -5,16 +5,19 @@ Run with Android SDK build-tools 35.0.0:
   python3 scripts/check-firetv-upgrade.py original.apk candidate.apk
 
 Only package/version and public signer digests are read. No signing secrets,
-device writes, installations, or network requests are performed.
+installations or device data changes are performed. With --device, ADB reads
+only the already-installed base APK from an explicitly selected connected device.
 """
 import argparse
 import os
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 PACKAGE = "com.mediagod.firetv"
+RECOVERED_SIGNER = "f0402010b19a69e8f46494788d506b669ab7d48bcbb43702ec5aa9a9399ab255"
 
 def parse_badging(text):
     line = next((line for line in text.splitlines() if line.startswith("package: ")), "")
@@ -47,6 +50,22 @@ def inspect(apk, tools):
     signing = run([str(tools / "apksigner"), "verify", "--min-sdk-version", "21", "--print-certs", str(apk)])
     return (*parse_badging(run([str(tools / "aapt"), "dump", "badging", str(apk)])), parse_signers(signing))
 
+def base_apk_path(output):
+    paths = [line[len("package:"):].strip() for line in output.splitlines() if line.startswith("package:")]
+    base = [p for p in paths if p.startswith("/") and p.endswith("/base.apk")]
+    if len(base) != 1 or not re.fullmatch(r"/[A-Za-z0-9_./+=~-]+/base\.apk", base[0]):
+        raise ValueError("Expected exactly one installed base APK")
+    return base[0]
+
+def inspect_installed(serial, tools, adb="adb"):
+    # No adb connect, install, clear, uninstall or settings changes.
+    args = [adb, "-s", serial]
+    remote = base_apk_path(subprocess.check_output(args + ["shell", "pm", "path", PACKAGE], text=True, stderr=subprocess.STDOUT))
+    with tempfile.TemporaryDirectory(prefix="mg-firetv-readonly-") as tmp:
+        local = Path(tmp) / "base.apk"
+        subprocess.check_output(args + ["pull", remote, str(local)], text=True, stderr=subprocess.STDOUT)
+        return inspect(local, tools)
+
 def self_test():
     a = frozenset(["a" * 64])
     b = frozenset(["b" * 64])
@@ -57,7 +76,8 @@ def self_test():
     assert assess(old, (PACKAGE, 135, "1.4.130", b)) == "SIGNER_MISMATCH"
     assert assess(old, (PACKAGE, 31, "1.4.26", a)) == "NOT_NEWER"
     assert assess(old, ("com.mediagod.mobile", 135, "1.4.130", a)) == "PACKAGE_MISMATCH"
-    for fn in (parse_badging, parse_signers):
+    assert base_apk_path("package:/data/app/com.mediagod.firetv-1/base.apk\npackage:/data/app/com.mediagod.firetv-1/split_config.apk\n") == "/data/app/com.mediagod.firetv-1/base.apk"
+    for fn in (parse_badging, parse_signers, base_apk_path):
         try:
             fn("")
         except ValueError:
@@ -71,15 +91,37 @@ def main():
     parser.add_argument("original", type=Path, nargs="?")
     parser.add_argument("candidate", type=Path, nargs="?")
     parser.add_argument("--self-test", action="store_true")
+    parser.add_argument("--device", metavar="ADB_SERIAL", help="Read an installed APK from an already connected Fire TV (no installation or settings changes)")
+    parser.add_argument("--compare-candidate", type=Path, help="Optional candidate APK when using --device")
+    parser.add_argument("--adb", default="adb", help="ADB executable path")
+    parser.add_argument("--expected-version", help="Reject an unexpected installed version")
     parser.add_argument("--build-tools", type=Path, default=Path(os.environ.get("ANDROID_HOME", "")) / "build-tools/35.0.0")
     args = parser.parse_args()
     if args.self_test:
         self_test()
         return 0
-    if not args.original or not args.candidate:
+    if args.device and (args.original or args.candidate):
+        parser.error("Use --compare-candidate rather than positional APKs with --device")
+    if not args.device and (not args.original or not args.candidate):
         parser.error("Both original and candidate APKs are required")
     try:
-        old, new = (inspect(p, args.build_tools) for p in (args.original, args.candidate))
+        if args.device:
+            old = inspect_installed(args.device, args.build_tools, args.adb)
+            candidate = args.compare_candidate
+        else:
+            old = inspect(args.original, args.build_tools)
+            candidate = args.candidate
+        if args.expected_version and old[2] != args.expected_version:
+            raise ValueError("Installed version differs from the expected version")
+        if old[0] != PACKAGE:
+            raise ValueError("Not a Media God Fire TV APK")
+        if not candidate:
+            print(f"Installed reference: {old[0]} {old[2]} ({old[1]})")
+            print("Public SHA-256 signer(s): " + ", ".join(sorted(old[3])))
+            matches = old[3] == frozenset([RECOVERED_SIGNER])
+            print("Recovered release certificate:", "MATCH" if matches else "MISMATCH")
+            return 0 if matches else 1
+        new = inspect(candidate, args.build_tools)
         for label, info in (("Installed reference", old), ("Update candidate", new)):
             print(f"{label}: {info[0]} {info[2]} ({info[1]})")
             print("Public SHA-256 signer(s): " + ", ".join(sorted(info[3])))
