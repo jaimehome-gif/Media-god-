@@ -15,6 +15,9 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
 
+      - name: Verify Fire TV upgrade diagnostic logic
+        run: python3 scripts/check-firetv-upgrade.py --self-test
+
       - name: Use Node 24
         uses: actions/setup-node@v5
         with:
