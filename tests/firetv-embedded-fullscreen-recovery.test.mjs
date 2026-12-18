@@ -50,10 +50,10 @@ test("Fire TV update is newer but phone and platform assets remain separate", ()
   const phone = read("android-mobile/app/build.gradle.kts");
   const fireManifest = JSON.parse(read("public/firetv-update.json"));
   const phoneManifest = JSON.parse(read("public/android-mobile-update.json"));
-  assert.match(fire, /versionCode = 134/);
-  assert.match(fire, /versionName = "1\.4\.129"/);
-  assert.equal(fireManifest.versionCode, 134);
-  assert.equal(fireManifest.versionName, "1.4.129");
+  assert.match(fire, /versionCode = 135/);
+  assert.match(fire, /versionName = "1\.4\.130"/);
+  assert.equal(fireManifest.versionCode, 135);
+  assert.equal(fireManifest.versionName, "1.4.130");
   assert.equal(phoneManifest.versionCode, 100);
   assert.equal(phoneManifest.versionName, "1.0.99");
   assert.match(phone, /versionCode = 100/);

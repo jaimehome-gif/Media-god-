@@ -1,11 +1,11 @@
 {
   "channel": "fire-tv",
-  "versionCode": 134,
-  "versionName": "1.4.129",
+  "versionCode": 135,
+  "versionName": "1.4.130",
   "title": "Media God Fire TV",
-  "message": "Opens the independent Media God account service on www.underworldhub.co.uk.",
-  "apkUrl": "https://github.com/jaimehome-gif/Media-god-/releases/download/firetv-latest/Media-God-Fire-TV.apk",
-  "downloaderCode": "4738952",
-  "downloaderAddress": "https://underworldhub.co.uk/tv.html",
-  "releaseUrl": "https://github.com/jaimehome-gif/Media-god-/releases/tag/firetv-latest"
+  "message": "Fire TV build for the new Downloader shortcut. Use Sources for films and TV episodes.",
+  "apkUrl": "https://github.com/jaimehome-gif/Media-god-/releases/download/firetv-1.4.130/Media-God-Fire-TV.apk",
+  "downloaderCode": "",
+  "downloaderAddress": "",
+  "releaseUrl": "https://github.com/jaimehome-gif/Media-god-/releases/tag/firetv-1.4.130"
 }

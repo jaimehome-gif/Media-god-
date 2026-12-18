@@ -1,0 +1,185 @@
+name: Verify and package Fire TV shortcut 1.4.130
+on:
+  push:
+    branches: [release/firetv-shortcut-1.4.130]
+    paths: [".github/workflows/firetv-shortcut.yml", "firetv-android/**", "public/firetv-update.json"]
+permissions:
+  contents: read
+concurrency:
+  group: firetv-shortcut-130
+  cancel-in-progress: false
+jobs:
+  regression:
+    name: Web and source regression
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run test:regression
+
+  ffmpeg-extension:
+    name: Build FFmpeg audio - Media3 ${{ matrix.media3 }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 70
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - media3: "1.8.0"
+            dir: firetv-android
+            gradle: "8.11.1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+      - run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "platforms;android-35" "platforms;android-36" "build-tools;35.0.0" "ndk;26.1.10909125" "cmake;3.22.1"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: ${{ matrix.gradle }}
+      - uses: actions/cache@v4
+        id: ffmpeg-cache
+        with:
+          path: ${{ matrix.dir }}/app/libs/decoder-ffmpeg.aar
+          key: media3-ffmpeg-${{ matrix.media3 }}-ffmpeg6-ndk26b-v1
+      - if: steps.ffmpeg-cache.outputs.cache-hit != 'true'
+        run: bash scripts/build-media3-ffmpeg.sh "${{ matrix.media3 }}" "${{ matrix.dir }}/app/libs/decoder-ffmpeg.aar"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ffmpeg-${{ matrix.dir }}
+          path: ${{ matrix.dir }}/app/libs/decoder-ffmpeg.aar
+          if-no-files-found: error
+
+
+  signed:
+    name: Verify Fire TV release build
+    needs: ffmpeg-extension
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ffmpeg-firetv-android
+          path: firetv-android/app/libs
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+      - run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+      - name: Assemble and compare to the original signing certificate
+        env:
+          FIRETV_KEYSTORE_BASE64: ${{ secrets.FIRETV_KEYSTORE_BASE64 }}
+          FIRETV_KEYSTORE_PASSWORD: ${{ secrets.FIRETV_KEYSTORE_PASSWORD }}
+          FIRETV_KEY_ALIAS: ${{ secrets.FIRETV_KEY_ALIAS }}
+          FIRETV_KEY_PASSWORD: ${{ secrets.FIRETV_KEY_PASSWORD }}
+          FIRETV_KEYSTORE_PATH: firetv-release.jks
+        run: |
+          set -euo pipefail
+          umask 077
+          trap 'rm -f "firetv-android/app/$FIRETV_KEYSTORE_PATH"' EXIT
+          printf '%s' "$FIRETV_KEYSTORE_BASE64" | base64 --decode > "firetv-android/app/$FIRETV_KEYSTORE_PATH"
+          unset FIRETV_KEYSTORE_BASE64
+          gradle -p firetv-android :app:assembleRelease --no-daemon
+          cp firetv-android/app/build/outputs/apk/release/app-release.apk Media-God-Fire-TV.apk
+          python3 scripts/verify-announced-apk.py fire-tv Media-God-Fire-TV.apk
+          sha256sum Media-God-Fire-TV.apk > SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firetv-shortcut
+          path: |
+            Media-God-Fire-TV.apk
+            SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14
+
+  device:
+    name: Fire TV device tests and signed upgrade
+    runs-on: ubuntu-latest
+    needs: signed
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ffmpeg-firetv-android
+          path: firetv-android/app/libs
+      - uses: actions/download-artifact@v4
+        with:
+          name: firetv-shortcut
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+      - name: Download and verify prior signed Fire TV APK
+        run: |
+          set -euo pipefail
+          curl --retry 3 -fsSL "https://github.com/$GITHUB_REPOSITORY/releases/download/apk-bf936833ebde6af7d25b5c458811bdddfa22c7cb/Media-God-Fire-TV.apk" -o prior.apk
+          echo '509e3d2ca4b90c24e13b6c7acd6f2ac217e6a1b6eb8bc7e3ee00f77cb71eed38  prior.apk' | sha256sum -c
+          sha256sum -c SHA256SUMS.txt
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm || true
+      - name: Run playback lifecycle regression on emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_2
+          disable-animations: true
+          script: |
+            gradle -p firetv-android :app:connectedDebugAndroidTest --stacktrace
+            adb uninstall com.mediagod.firetv || true
+            adb install prior.apk
+            adb install -r Media-God-Fire-TV.apk
+            adb shell dumpsys package com.mediagod.firetv | grep -F 'versionName=1.4.130'
+            adb shell am start -W -n com.mediagod.firetv/.MainActivity
+            sleep 5
+            adb shell pidof com.mediagod.firetv
+  shortcut:
+    name: Publish separate versioned download
+    needs: [regression, device]
+    if: github.repository == 'jaimehome-gif/Media-god-' && github.ref == 'refs/heads/release/firetv-shortcut-1.4.130'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: firetv-shortcut
+      - name: Verify versioned APK download without changing either updater
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sha256sum -c SHA256SUMS.txt
+          tag=firetv-1.4.130
+          gh release create "$tag" Media-God-Fire-TV.apk SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false --title 'Media God Fire TV 1.4.130' --notes 'Separate signed Fire TV download for Downloader. Tested upgrade from 1.4.129 on Android emulator. Physical Fire Stick verification pending. The existing automatic update channels are unchanged.'
+          curl --retry 4 --retry-all-errors -fsSL "https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/Media-God-Fire-TV.apk" -o public.apk
+          cmp Media-God-Fire-TV.apk public.apk
