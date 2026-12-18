@@ -10,7 +10,7 @@ const exactEpisodeSourceFingerprint = source => {
     String(source?.magnet || source?.magnetLink || "").match(/btih:([a-f0-9]{40}|[a-f0-9]{64})/i)?.[1] || "";
   const identity = hash || String(source?.id || source?.src || source?.url || "").trim();
   if (!identity) return "";
-  const file = String(source?.fileIdx || source?.file_idx || "");
+  const file = String(source?.fileIdx ?? source?.file_idx ?? "");
   const raw = [source?.addon || source?.debridProvider || source?.sourceName || "",
     identity, file].join("|");
   let first = 2166136261;
@@ -121,10 +121,16 @@ export function recordEpisodeSourceHealth(source, context, kind, details = {}) {
   return true;
 }
 
-export function episodeSourceHealthScore(source, context) {
+// Take one snapshot for a complete selector pass, even for large season packs.
+export function createEpisodeHealthScorer() {
+  const store = readStore();
+  return (source, context) => episodeSourceHealthScore(source, context, store);
+}
+
+export function episodeSourceHealthScore(source, context, store = readStore()) {
   const key = sourceKey(source, context);
   if (!key) return 0;
-  const row = readStore()[key];
+  const row = store[key];
   if (!row || Number(row.updatedAt || 0) < Date.now() - TTL) return 0;
   let score = 0;
   if (row.lastGood && row.lastGood > Date.now() - TTL) {

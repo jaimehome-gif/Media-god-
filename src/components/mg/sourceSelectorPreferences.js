@@ -1,5 +1,7 @@
 import { prioritiseCompatibleAutoplayEntries } from "@/components/mg/automaticSourceOrder";
-import { episodeSourceHealthScore } from "./episodeSourceHealth.js";
+import { createEpisodeHealthScorer } from "./episodeSourceHealth.js";
+import { createNoSoundCheck } from "./playbackReliability.js";
+import { prefersEnglishAudio, vodPreflightIssue } from "./vodPreflight.js";
 import { rankEpisodeSourceChoices } from "./episodeLaunchTrust.js";
 import {
   detectLanguagePreference,
@@ -310,11 +312,9 @@ const smartEvidenceForSource = (
   item,
   preferredAudioLanguage = "en"
 ) => {
-  const preferred = String(preferredAudioLanguage || "en").toLowerCase();
-  const languageHint = detectLanguagePreference(item);
-  const evidence = smartSourceEvidence(item, languageHint);
+  const evidence = smartSourceEvidence(item);
 
-  if (!["en", "eng", "english"].includes(preferred)) {
+  if (!prefersEnglishAudio(preferredAudioLanguage)) {
     return {
       ...evidence,
       languageRank: 0,
@@ -344,8 +344,10 @@ export const sortSourceEntries = (
   const preferredAudioLanguage = String(
     readTrackPreferences()?.audioLanguage || "en"
   ).toLowerCase();
-  const list = markTrustedCachedPools(
-    (Array.isArray(sources) ? sources : []).map((item, index) => {
+  const isEpisode = String(options?.mediaType || "").toLowerCase() === "tv";
+  const episodeSourceHealthScore = isEpisode ? createEpisodeHealthScorer() : null;
+  const reportedSilent = smartRankingEnabled ? createNoSoundCheck(deviceProfile) : null;
+  const entries = (Array.isArray(sources) ? sources : []).map((item, index) => {
       const smartEvidence = smartRankingEnabled
         ? smartEvidenceForSource(
             item,
@@ -367,11 +369,19 @@ export const sortSourceEntries = (
             audioTierLabel: "Unknown",
           };
 
+      const autoBlocked = smartRankingEnabled && (
+        smartEvidence.languageRank > 3 ||
+        smartEvidence.audioState === "silent" ||
+        reportedSilent(item) ||
+        Boolean(vodPreflightIssue(item, isEpisode ? options?.episodeContext : undefined))
+      );
+
       return {
         item,
         index,
+        autoBlocked,
         smartRankingEnabled,
-        cached: sourceIsCached(item),
+        cached: smartRankingEnabled ? sourceIsConfirmedCachedForPlayback(item) : sourceIsCached(item),
         resolution: sourceResolution(item),
         size: sourceSize(item),
         compatibility: scoreSourceCompatibility(item, sourceText(item), {
@@ -383,7 +393,7 @@ export const sortSourceEntries = (
         }),
         provenWorking: sourceHasPlaybackProof(item),
         episodeHealthScore:
-          String(options?.mediaType || "").toLowerCase() === "tv"
+          episodeSourceHealthScore
             ? episodeSourceHealthScore(item, options?.episodeContext)
             : 0,
         languageRank: smartEvidence.languageRank,
@@ -402,11 +412,12 @@ export const sortSourceEntries = (
           ? mediaEditionSortScore(item, String(mode).slice("edition:".length))
           : 0,
       };
-    })
-  );
+    });
+  const list = mode === "best" ? entries : markTrustedCachedPools(entries);
 
   const hasNonAioTorrentCandidate = list.some(
     (entry) =>
+      !entry.autoBlocked &&
       sourceIsUserSelectable(entry.item) &&
       sourceLooksTorrentLike(entry.item) &&
       entry.aioStreamsFallback !== true &&
@@ -417,12 +428,15 @@ export const sortSourceEntries = (
     const trustedFirst = prioritiseTrustedCachedPools(list).map((entry) => ({
       ...entry,
       autoplayReady:
+        !entry.autoBlocked &&
         sourceIsUserSelectable(entry.item) &&
         !(
           hasNonAioTorrentCandidate &&
           entry.aioStreamsFallback === true
         ) &&
-        entry.cached === true &&
+        (entry.cached === true ||
+          (smartRankingEnabled && entry.provenWorking && !sourceHasPendingCacheSignal(entry.item) &&
+            /^https?:\/\//i.test(entry.item?.src || entry.item?.url || ""))) &&
         (
           (
             entry.successfulPlayback === true &&
@@ -465,10 +479,11 @@ export const sortSourceEntries = (
     );
 
     const ranked = prioritiseCompatibleAutoplayEntries(fallbackRanked);
-    if (String(options?.mediaType || "").toLowerCase() !== "tv") return ranked;
-    // TV: prefer compatible Stremio addon sources, then FlixQuest backup.
-    // Keep unverified MediaFusion error clips selectable, never first.
-    return rankEpisodeSourceChoices(ranked);
+    const ordered = isEpisode ? rankEpisodeSourceChoices(ranked) : ranked;
+    if (!smartRankingEnabled) return ordered;
+    // Keep every manual option. A past success cannot override an actual
+    // track mismatch, an explicit no-sound report or a rejected stream.
+    return [...ordered.filter(row => !row.autoBlocked), ...ordered.filter(row => row.autoBlocked)];
   }
 
   return list.slice().sort((a, b) => {

@@ -19,7 +19,7 @@ import { buildVidCoreEmbedUrl } from "@/components/mg/vidCoreEmbed";
 import { buildTwoEmbedEmbedUrl, buildCineSrcEmbedUrl, buildMultiEmbedEmbedUrl } from "@/components/mg/extraEmbedProviders"; import { buildOnlyFlixEmbedUrl } from "@/components/mg/onlyFlixEmbed";
 import { stopExclusivePlayback } from "@/components/mg/exclusivePlayback";
 import { detectLanguagePreference, getPlaybackDeviceProfile, scoreSourceCompatibility, sourcePlaybackCompatibilityTier } from "@/components/mg/mediaCompatibility";
-import { devicePlaybackReliabilityAdjustment, exactPlaybackSourceLabel } from "@/components/mg/playbackReliability";
+import { createNoSoundCheck, devicePlaybackReliabilityAdjustment, exactPlaybackSourceLabel } from "@/components/mg/playbackReliability";
 import { readPlaybackPreferences } from "@/components/mg/playbackPreferences";
 import { readTrackPreferences } from "@/components/mg/mediaTrackPreferences";
 import { debridProviderScoreHints } from "@/components/mg/debridProviderReliability";
@@ -34,7 +34,8 @@ import { excludeServerIssuedIpBoundVod } from "@/components/mg/ipBoundVodSafety"
 import { canonicalImdbLookupFields, sourceAddonFailure, sourceLookupFailed } from "@/components/mg/sourceDiscoveryFeedback";
 import { fetchTvEpisodeSources, flixQuestV2Configured } from "@/components/mg/tvEpisodeScraper";
 import { firstAcceptedQualificationBatch } from "./qualificationBatch";
-import { hasUnusableEpisodeAudio, episodeAutoplayCandidates, isEnglishMainTrack } from "./episodeAudio";
+import { vodPreflightIssue, prefersEnglishAudio } from "./vodPreflight.js";
+import { hasUnusableEpisodeAudio, episodeAutoplayCandidates, isEnglishMainTrack, sourceAudioEvidence, audioEvidenceRank } from "./episodeAudio";
 import { episodeSourceMatchesRequest, flixQuestFirstEpisodeSources, hasUsableEpisodeAddonSource } from "./episodeSourcePolicy.js";
 import { episodeAutoplayCanTrustSource } from "./episodeLaunchTrust.js";
 import { episodeAutoprepareCandidates } from "./episodeAutoprepare.js";
@@ -98,7 +99,7 @@ const readReliabilityStore = () => {
   }
 };
 
-const reliabilityAdjustment = (item) => {
+const reliabilityAdjustment = (item, history) => {
   const label = reliabilityLabel(item);
   const key = label.toLowerCase().slice(0, 260);
 
@@ -106,7 +107,7 @@ const reliabilityAdjustment = (item) => {
     return 0;
   }
 
-  const record = readReliabilityStore()[key];
+  const record = history[key];
 
   if (!record || typeof record !== "object") {
     return 0;
@@ -493,7 +494,7 @@ const annotateDebridCache = async (items, hasDebrid) => {
   }
 };
 
-const scoreSource = (item) => {
+const scoreSource = (item, { deviceProfile, playbackPreferences, english, history }) => {
   const label =
     String(
       item?.label ||
@@ -541,11 +542,8 @@ const scoreSource = (item) => {
           : 0;
 
   const languagePreference = detectLanguagePreference(item, audioText);
-  const preferredAudioLanguage = String(
-    readTrackPreferences()?.audioLanguage || "en"
-  ).toLowerCase();
   const languagePriority =
-    preferredAudioLanguage === "en"
+    english
       ? languagePreference === "english"
         ? 220000
         : languagePreference === "multi"
@@ -554,9 +552,6 @@ const scoreSource = (item) => {
             ? -220000
             : 0
       : 0;
-
-  const deviceProfile = getPlaybackDeviceProfile();
-  const playbackPreferences = readPlaybackPreferences();
 
   const qualityPreference = String(
     playbackPreferences.quality || "Auto"
@@ -596,10 +591,12 @@ const scoreSource = (item) => {
   );
   const deviceLearning = devicePlaybackReliabilityAdjustment(
     label,
-    deviceProfile
+    deviceProfile,
+    history
   ) + devicePlaybackReliabilityAdjustment(
     exactPlaybackSourceLabel(item),
-    deviceProfile
+    deviceProfile,
+    history
   );
   const explicitPriority =
     Math.max(
@@ -623,7 +620,7 @@ const scoreSource = (item) => {
     languagePriority +
     audioCompatibility +
     compatibilityScore +
-    reliabilityAdjustment(item) +
+    reliabilityAdjustment(item, history) +
     deviceLearning +
     resolutionPriority +
     resolution -
@@ -634,13 +631,26 @@ const scoreSource = (item) => {
 const sortSources = (items) => {
   const deviceProfile = getPlaybackDeviceProfile();
 
-  return [...items].sort(
-    (a, b) =>
-      sourcePlaybackCompatibilityTier(a, "", { deviceProfile }) -
-        sourcePlaybackCompatibilityTier(b, "", { deviceProfile }) ||
-      scoreSource(b) -
-        scoreSource(a)
-  );
+  // Sorting a large source list must not re-read preferences and playback
+  // history twice on every comparison while the remote is in use.
+  if (items.length < 2) return [...items];
+  const settings = {
+    deviceProfile,
+    playbackPreferences: readPlaybackPreferences(),
+    english: prefersEnglishAudio(readTrackPreferences()?.audioLanguage),
+    history: readReliabilityStore(),
+  };
+  const tiers = new Map();
+  const scores = new Map();
+  const score = item => {
+    if (!scores.has(item)) scores.set(item, scoreSource(item, settings));
+    return scores.get(item);
+  };
+  return [...items].sort((a, b) => {
+    if (!tiers.has(a)) tiers.set(a, sourcePlaybackCompatibilityTier(a, "", { deviceProfile }));
+    if (!tiers.has(b)) tiers.set(b, sourcePlaybackCompatibilityTier(b, "", { deviceProfile }));
+    return tiers.get(a) - tiers.get(b) || score(b) - score(a);
+  });
 };
 
 const mergeAlternateTitles = (...values) =>
@@ -1444,6 +1454,8 @@ const launchTrackIsEnglishMain = (track) =>
  */
 const strictRdLaunchQualification = ({
   data,
+  season = null,
+  episode = null,
 }) => {
   const filename = String(
     data?.filename ||
@@ -1468,6 +1480,9 @@ const strictRdLaunchQualification = ({
   if (!data?.stream_url) {
     return { ok: false, reason: "missing_stream_url", score: -Infinity };
   }
+
+  const preflightIssue = vodPreflightIssue(data, { season, episode }, true);
+  if (preflightIssue) return { ok: false, reason: preflightIssue, score: -Infinity };
 
   if (!mediaInfo) {
     return { ok: false, reason: "media_inspection_unavailable", score: -Infinity };
@@ -1503,7 +1518,7 @@ const strictRdLaunchQualification = ({
    * English commentary/descriptive track from satisfying the main-audio gate.
    */
   if (
-    preferredAudio === "en" &&
+    prefersEnglishAudio(preferredAudio) &&
     !hasEnglishMain
   ) {
     return {
@@ -1682,7 +1697,7 @@ const findRdLibrarySource = async ({
 
       const libraryQualification =
         strictRdLaunchQualification({
-          data,
+          data, season, episode,
           title,
           year,
           mediaType:
@@ -1802,14 +1817,6 @@ const findRdLibrarySource = async ({
 };
 
 const sourceLanguageRank = (item) => {
-  const preferredAudioLanguage = String(
-    readTrackPreferences()?.audioLanguage || "en"
-  ).toLowerCase();
-
-  if (preferredAudioLanguage !== "en") {
-    return 0;
-  }
-
   const language = detectLanguagePreference(item);
 
   if (language === "english") return 0;
@@ -1819,8 +1826,9 @@ const sourceLanguageRank = (item) => {
   return 2;
 };
 
-const prioritisePreferredAudioSources = (items) =>
-  (Array.isArray(items) ? items : [])
+const prioritisePreferredAudioSources = (items) => {
+  if (!prefersEnglishAudio(readTrackPreferences()?.audioLanguage)) return items;
+  return (Array.isArray(items) ? items : [])
     .map((item, index) => ({ item, index, languageRank: sourceLanguageRank(item) }))
     .sort(
       (a, b) =>
@@ -1828,6 +1836,7 @@ const prioritisePreferredAudioSources = (items) =>
         a.index - b.index
     )
     .map(({ item }) => item);
+};
 
 /*
  * GLOBAL VOD AUTOPLAY POLICY
@@ -2132,6 +2141,7 @@ const sourceTargetsRealDebrid = (item) => {
  */
 const qualifyCachedRealDebridLaunchSource = async ({
   item,
+  rejectedKeys = new Set(),
   title,
   year,
   alternateYears = [],
@@ -2221,18 +2231,29 @@ const qualifyCachedRealDebridLaunchSource = async ({
         }
       )
     ) {
+      rejectedKeys.add(stableDiscoveredSourceKey(item));
       return null;
     }
 
     const qualification =
       strictRdLaunchQualification({
-        data,
+        data, season, episode,
         title,
         year,
         mediaType,
       });
 
     if (!qualification.ok) {
+      // Retain an exact-file rejection for this play request only. Timeout,
+      // missing inspection and unlabelled tracks can still use native checks.
+      const info = data.media_info;
+      const audio = sourceAudioEvidence({ mediaInfo: info });
+      if (vodPreflightIssue(data, { season, episode }, true) ||
+          (Array.isArray(info?.audio_tracks) && !info.audio_tracks.length) ||
+          (Array.isArray(info?.video_tracks) && !info.video_tracks.length) ||
+          (audio.verified && audioEvidenceRank(audio) === 4)) {
+        rejectedKeys.add(stableDiscoveredSourceKey(item));
+      }
       return null;
     }
 
@@ -2290,31 +2311,26 @@ const qualifyCachedRealDebridLaunchSource = async ({
   }
 };
 
-const autoplayLanguageHintRank = (item) => {
-  const language = detectLanguagePreference(item);
-
-  if (language === "english") return 0;
-  if (language === "multi") return 1;
-  if (language === "unknown") return 2;
-  return 3;
-};
-
-const prioritiseEnglishAutoplayCandidates = (items = []) =>
-  (Array.isArray(items) ? items : [])
+const prioritiseEnglishAutoplayCandidates = (items = [], context = {}) => {
+  const english = prefersEnglishAudio(readTrackPreferences()?.audioLanguage);
+  const reportedSilent = createNoSoundCheck();
+  return (Array.isArray(items) ? items : [])
+    .filter(item => item && !reportedSilent(item) && !vodPreflightIssue(item, context))
     .map((item, index) => ({
-      item,
-      index,
-      languageRank: autoplayLanguageHintRank(item),
+      item, index, evidence: sourceAudioEvidence(item),
     }))
-    .sort(
-      (left, right) =>
-        left.languageRank - right.languageRank ||
-        left.index - right.index
-    )
+    // Uninspected release tags can be wrong. Give low-ranked files a chance
+    // to be inspected after likely matches, but never retry a known failure.
+    .filter(({ evidence }) => evidence.state !== "silent" &&
+      !(english && evidence.verified && audioEvidenceRank(evidence) === 4))
+    .sort((a, b) => (english ? audioEvidenceRank(a.evidence) - audioEvidenceRank(b.evidence) : 0) ||
+      a.index - b.index)
     .map(({ item }) => item);
+};
 
 const qualifyCachedRealDebridLaunchPool = async ({
   items = [],
+  rejectedKeys = new Set(),
   existing = [],
   title = "",
   year = "",
@@ -2366,12 +2382,16 @@ const qualifyCachedRealDebridLaunchPool = async ({
 
   (Array.isArray(existing) ? existing : []).forEach(add);
 
-  const candidates = prioritiseEnglishAutoplayCandidates(items)
-    .filter((item) =>
-      item &&
-      sourceIsConfirmedCachedForPlayback(item) &&
-      sourceTargetsRealDebrid(item)
-    )
+  // Never spend two slots on the same hash + file in one probe batch.
+  const scheduled = new Set(seen);
+  const candidates = prioritiseEnglishAutoplayCandidates(items, { season, episode })
+    .filter((item) => {
+      if (!item || !sourceIsConfirmedCachedForPlayback(item) || !sourceTargetsRealDebrid(item)) return false;
+      const key = stableDiscoveredSourceKey(item);
+      if (!key || scheduled.has(key) || rejectedKeys.has(key)) return false;
+      scheduled.add(key);
+      return true;
+    })
     .slice(0, Math.max(1, Number(scanLimit || 10)));
 
   for (
@@ -2393,6 +2413,7 @@ const qualifyCachedRealDebridLaunchPool = async ({
         withDeadline(
           qualifyCachedRealDebridLaunchSource({
             item,
+            rejectedKeys,
             title,
             year,
             alternateYears,
@@ -2452,6 +2473,7 @@ const restoreQualifiedLaunchRows = (
 
     return {
       ...item,
+      autoplayRejected: false,
       label:
         qualified?.label ||
         item?.label,
@@ -2920,6 +2942,7 @@ export function PlayerProvider({
             : [];
 
         const isLive =
+          request?.mediaType === "live" ||
           request?.type ===
             "live" ||
           suppliedSources.some(
@@ -3006,6 +3029,7 @@ export function PlayerProvider({
           hasRd &&
           !request?.noRd &&
           request?.verifiedPlaybackPolicy !== "manual" &&
+          !request?.manualSourceSelection &&
           websitePanelSources.length === 0;
 
         // Default Play must not submit an uncached torrent merely because
@@ -3015,6 +3039,20 @@ export function PlayerProvider({
         const allowAutomaticUncachedEpisodePreparation =
           request?.allowUncachedEpisodePreparation === true;
 
+        const rejectedKeys = new Set();
+        const automaticVod = !isLive && !request?.manualSourceSelection &&
+          request?.verifiedPlaybackPolicy !== "manual" && !websitePanelSources.length;
+        const reportedSilent = automaticVod ? createNoSoundCheck() : null;
+        const englishPreferred = prefersEnglishAudio(readTrackPreferences()?.audioLanguage);
+        const failsPreflight = item => automaticVod && (
+          rejectedKeys.has(stableDiscoveredSourceKey(item)) ||
+          reportedSilent(item) ||
+          Boolean(vodPreflightIssue(item, { season, episode }))
+        );
+        const canAutoplay = item => !automaticVod || (
+          !failsPreflight(item) && (!englishPreferred || !hasUnusableEpisodeAudio(item))
+        );
+
         const initialOrderedSources =
           orderSources({
             sources: dedupeSources(websitePanelSources.length ? websitePanelSources : originalSources),
@@ -3022,7 +3060,7 @@ export function PlayerProvider({
             preferRd: Boolean(request?.preferRd),
           });
 
-        const initialAudioCandidates = !isLive && mediaType === "tv"
+        const initialAudioCandidates = !isLive && mediaType === "tv" && automaticVod
           ? flixQuestFirstEpisodeSources(episodeAutoplayCandidates(initialOrderedSources.filter(item =>
               episodeSourceMatchesRequest(item, { season, episode })
             )).filter(episodeAutoplayCanTrustSource))
@@ -3030,6 +3068,7 @@ export function PlayerProvider({
         const initialPlayableSources =
           initialAudioCandidates.filter(
             (item) =>
+              canAutoplay(item) &&
               (
                 isDirectSource(item) ||
                 isMagnetSource(item) ||
@@ -3080,6 +3119,7 @@ export function PlayerProvider({
                   type: "status",
                   src: "",
                   url: "",
+                  holdAutoplay: automaticVod,
                   diagnostic: true,
                 },
               ];
@@ -3200,16 +3240,17 @@ export function PlayerProvider({
               preferRd: Boolean(request?.preferRd),
             });
 
-            const audioCandidates = !isLive && mediaType === "tv"
+            const audioCandidates = !isLive && mediaType === "tv" && automaticVod
               ? flixQuestFirstEpisodeSources(episodeAutoplayCandidates(ordered)
                   .filter(episodeAutoplayCanTrustSource))
               : ordered;
             const playable = audioCandidates.filter(
-              (item) =>
+              (item) => canAutoplay(item) && (
                 isDirectSource(item) ||
                 isMagnetSource(item) ||
                 item?.type === "live" ||
                 item?.live
+              )
             );
 
             if (playable.length === 0) {
@@ -3567,6 +3608,7 @@ export function PlayerProvider({
           const qualifiedFastSources =
             hasRd
               ? await qualifyCachedRealDebridLaunchPool({
+                  rejectedKeys,
                   items: automaticFastCandidates,
                   title: addonArgs.title,
                   year: addonArgs.year,
@@ -3877,6 +3919,7 @@ export function PlayerProvider({
 
           qualifiedLaunchSources =
             await qualifyCachedRealDebridLaunchPool({
+              rejectedKeys,
               items: automaticQualificationCandidates,
               existing: existingQualified,
               title: addonArgs.title,
@@ -3925,6 +3968,7 @@ export function PlayerProvider({
         const confirmedCachedPlaybackSources =
           cacheAnnotatedCombined.filter(
             (item) =>
+              canAutoplay(item) &&
               sourceIsConfirmedCachedForPlayback(item) &&
               !item?.diagnostic &&
               item?.type !== "status"
@@ -3937,6 +3981,16 @@ export function PlayerProvider({
               !item?.diagnostic &&
               item?.type !== "status"
           );
+
+        // Preserve rejected rows in the chooser, while excluding them from
+        // later automatic retries. A new play request starts with a fresh set.
+        if (automaticVod) {
+          completePlaybackSourcePool.forEach((item, index) => {
+            if (failsPreflight(item)) {
+              completePlaybackSourcePool[index] = { ...item, autoplayRejected: true };
+            }
+          });
+        }
 
         const completePlaybackSources = orderSources({
           sources: completePlaybackSourcePool,
@@ -4169,6 +4223,18 @@ export function PlayerProvider({
             sourceIsConfirmedCachedForPlayback(item)
         ).length;
 
+        if (automaticVod && !qualificationMode && mediaType === "movie" && !fastStartPrimaryUrl) {
+          const leadIndex = orderedSources.findIndex(item =>
+            !item?.diagnostic && (isDirectSource(item) || isMagnetSource(item)) && canAutoplay(item));
+          if (leadIndex > 0) orderedSources.unshift(...orderedSources.splice(leadIndex, 1));
+          if (leadIndex < 0 && orderedSources.some(item => !item?.diagnostic)) {
+            orderedSources.unshift({
+              type: "status", diagnostic: true, src: "", url: "",
+              label: "No suitable automatic source found. Choose a file in Sources.",
+            });
+          }
+        }
+
         const waitingForVerifiedSource = {
           label:
             "Finding a verified compatible source…",
@@ -4271,7 +4337,7 @@ export function PlayerProvider({
                 ? eligibleEpisodeLeads.length > 0
                   ? preservePublishedSourceOrder(eligibleEpisodeLeads, orderedSources, stableDiscoveredSourceKey)
                   : [episodeAudioMissingStatus, ...orderedSources]
-                : orderedSources
+                : [...orderedSources]
               : automaticLeads.length > 0
                 ? preservePublishedSourceOrder(
                     automaticLeads,
@@ -4303,7 +4369,24 @@ export function PlayerProvider({
           };
         }
         const primary = playerSources[0] || {};
-        const activeUrl = getSourceUrl(primary);
+        if (request?.manualSourceSelection && originalSources[0]) {
+          const selected = originalSources[0];
+          const selectedIndex = playerSources.findIndex(item =>
+            stableDiscoveredSourceKey(item) === stableDiscoveredSourceKey(selected));
+          if (selectedIndex >= 0) playerSources.splice(selectedIndex, 1);
+          playerSources.unshift(selected);
+        } else if (automaticVod && primary.diagnostic) {
+          // The full pool below remains available to the manual chooser.
+          // Merging that pool must not promote a rejected file to index zero.
+          playerSources[0] = {
+            ...primary,
+            holdAutoplay: true,
+            ...(primary === waitingForVerifiedSource && !orderedSources.some(
+              item => !item?.diagnostic && canAutoplay(item)
+            ) ? { label: "No suitable automatic source found. Choose a file in Sources." } : {}),
+          };
+        }
+        const activeUrl = getSourceUrl(playerSources[0]);
         if (!isCurrentPlay()) return false;
 
         setSource({

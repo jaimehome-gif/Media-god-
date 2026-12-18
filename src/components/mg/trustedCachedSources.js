@@ -47,6 +47,8 @@ export const trustedSourceFingerprint = (item) => {
       magnetHash(item?.url)
   ).toLowerCase();
 
+  const fileIndex = item?.fileIdx ?? item?.file_idx;
+  if (hash && fileIndex != null && fileIndex !== "") return `hash:${hash}:file:${fileIndex}`;
   if (hash) return `hash:${hash}`;
 
   const url = clean(item?.src || item?.url);
@@ -74,7 +76,9 @@ const readHistoryForKey = (key) => {
       .slice(0, TRUSTED_HISTORY_LIMIT);
 
     const cleaned = Object.fromEntries(fresh);
-    window.localStorage.setItem(key, JSON.stringify(cleaned));
+    if (fresh.length !== Object.keys(raw || {}).length) {
+      window.localStorage.setItem(key, JSON.stringify(cleaned));
+    }
     return cleaned;
   } catch {
     return {};

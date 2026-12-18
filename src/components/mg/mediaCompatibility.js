@@ -1,3 +1,4 @@
+import { sourceAudioEvidence } from "./episodeAudio.js";
 import {
   nativeFireTvAppInfo,
   nativeFireTvCodecInfo,
@@ -477,6 +478,12 @@ export const detectLanguagePreference = (
   item,
   extraText = ""
 ) => {
+  if (!item?.live && !item?.isLive && item?.type !== "live" &&
+      item?.mediaType !== "live" && item?.media_type !== "live") {
+    const { state } = sourceAudioEvidence(item, extraText);
+    return state === "commentary" || state === "silent" ? "foreign" : state;
+  }
+  // Retain the established channel-label heuristics for Live TV.
   const text =
     sourceText(
       item,

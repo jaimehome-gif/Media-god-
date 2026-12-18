@@ -1,3 +1,5 @@
+import { audioEvidenceRank, audioTracksFor, sourceAudioEvidence } from "./episodeAudio.js";
+
 const SMART_SOURCE_HISTORY_KEY = "mg:smart-source-history-v1";
 const SMART_SOURCE_HISTORY_LIMIT = 250;
 const SMART_SOURCE_HISTORY_TTL_MS = 120 * 24 * 60 * 60 * 1000;
@@ -25,25 +27,6 @@ const sourceText = (item) =>
     .filter(Boolean)
     .join(" ");
 
-const normaliseLanguageToken = (value) =>
-  clean(value)
-    .toLowerCase()
-    .replace(/_/g, "-");
-
-const englishToken = (value) => {
-  const token = normaliseLanguageToken(value);
-  return (
-    /^(?:en|eng|english)(?:-|$)/i.test(token) ||
-    /\b(?:english|eng)\b/i.test(token)
-  );
-};
-
-const knownLanguageToken = (value) =>
-  /^(?:[a-z]{2,3})(?:-|$)/i.test(normaliseLanguageToken(value)) ||
-  /\b(?:english|french|spanish|german|italian|russian|ukrainian|hindi|tamil|telugu|polish|turkish|arabic|japanese|korean|chinese|mandarin|cantonese|portuguese|dutch|swedish|norwegian|danish|finnish|czech|slovak|hungarian|romanian|bulgarian|greek|hebrew|indonesian|thai|vietnamese)\b/i.test(
-    normaliseLanguageToken(value)
-  );
-
 const mediaInfoFor = (item) => {
   const candidates = [
     item?.mediaInfo,
@@ -57,64 +40,6 @@ const mediaInfoFor = (item) => {
     (value) => value && typeof value === "object" && !Array.isArray(value)
   ) || null;
 };
-
-const trackLanguageText = (track) =>
-  clean(
-    track?.language_iso ||
-      track?.lang_iso ||
-      track?.language ||
-      track?.lang ||
-      track?.languageCode ||
-      track?.language_code ||
-      track?.tags?.language ||
-      track?.tags?.LANGUAGE ||
-      track?.title ||
-      track?.name ||
-      ""
-  );
-
-const audioTracksFor = (item) => {
-  const mediaInfo = mediaInfoFor(item);
-  if (!mediaInfo) return [];
-
-  const direct = [
-    mediaInfo?.audioTracks,
-    mediaInfo?.audio_tracks,
-    mediaInfo?.audios,
-    mediaInfo?.audio,
-  ].find(Array.isArray);
-
-  if (Array.isArray(direct)) {
-    return direct.filter(Boolean);
-  }
-
-  const streams = Array.isArray(mediaInfo?.streams)
-    ? mediaInfo.streams
-    : Array.isArray(mediaInfo?.tracks)
-      ? mediaInfo.tracks
-      : [];
-
-  return streams.filter((track) =>
-    /^(?:audio|a)$/i.test(
-      clean(
-        track?.codec_type ||
-          track?.type ||
-          track?.kind ||
-          track?.stream_type ||
-          ""
-      )
-    )
-  );
-};
-
-const ENGLISH_MARKER_RE =
-  /(?:^|[\s._\-\[\](){}|+,])(?:eng|en|english)(?=$|[\s._\-\[\](){}|+,])|(?:⛿\s*)?(?:ᴇɴ|ᴇɴɢ|ᴇɴɢʟɪꜱʜ)(?=$|[\s._\-\[\](){}|+,])/i;
-
-const MULTI_MARKER_RE =
-  /\b(?:multi(?:[ ._-]?audio)?|dual(?:[ ._-]?audio)?|multi(?:[ ._-]?lang(?:uage)?)?)\b|(?:⛿\s*)?ᴍᴜʟᴛɪ/i;
-
-const FOREIGN_MARKER_RE =
-  /(?:^|[\s._\-\[\](){}|+,])(?:rus|russian|ukr|ukrainian|hin|hindi|tam|tamil|tel|telugu|spa|spanish|es|fre|fra|french|fr|ger|deu|german|de|ita|italian|it|por|portuguese|pt|pol|polish|pl|tur|turkish|tr|ara|arabic|ar|jpn|japanese|ja|kor|korean|ko|chi|zho|chinese|mandarin|cantonese|zh|dut|nld|dutch|nl|swe|swedish|sv|nor|norwegian|no|dan|danish|da|fin|finnish|fi|cze|ces|czech|cs|slo|slk|slovak|sk|hun|hungarian|hu|rum|ron|romanian|ro|bul|bulgarian|bg|gre|ell|greek|el|heb|hebrew|he|ind|indonesian|id|tha|thai|th|vie|vietnamese|vi)(?=$|[\s._\-\[\](){}|+,])/i;
 
 const audioCodecText = (item) => {
   const mediaInfo = mediaInfoFor(item);
@@ -142,68 +67,18 @@ const audioCodecText = (item) => {
 };
 
 export const smartSourceEvidence = (item, languageHint = "unknown") => {
-  const text = sourceText(item);
-  const tracks = audioTracksFor(item);
-  // An English commentary or descriptive track is not an English main track.
-  const mainTracks = tracks.filter((track) =>
-    !/commentary|audio[ ._-]*description|descriptive|visually[ ._-]*impaired/i.test(
-      [track?.title, track?.name, track?.label, track?.description]
-        .filter(Boolean).join(" ")
-    ) && track?.commentary !== true && track?.descriptive !== true
-  );
-  const trackLanguages = mainTracks.map(trackLanguageText).filter(Boolean);
-  const hasVerifiedEnglishTrack = trackLanguages.some(englishToken);
-  const knownTrackLanguages = trackLanguages.filter(knownLanguageToken);
-  const hasKnownAudioLanguages = knownTrackLanguages.length > 0;
-  const allKnownTracksForeign =
-    hasKnownAudioLanguages &&
-    knownTrackLanguages.every((value) => !englishToken(value));
-
-  let languageRank = 3;
-  let languageLabel = "Unknown";
-  let languageVerified = false;
-
-  if (
-    item?.englishMainAudio === true ||
-    item?.english_audio === true ||
-    item?.englishAudio === true ||
-    item?.runtimeEnglishAudioVerified === true ||
-    hasVerifiedEnglishTrack
-  ) {
-    languageRank = 0;
-    languageLabel = "English verified";
-    languageVerified = true;
-  } else if (allKnownTracksForeign) {
-    /*
-     * Real audio-track metadata outranks release-name guesses. A filename that
-     * says ENG/MULTI must never stay eligible for automatic playback after the
-     * inspected file proves that every known audio track is non-English.
-     */
-    languageRank = 4;
-    languageLabel = "Foreign";
-    languageVerified = true;
-  } else if (ENGLISH_MARKER_RE.test(text) || languageHint === "english") {
-    languageRank = 1;
-    languageLabel = "English tagged";
-  } else if (MULTI_MARKER_RE.test(text) || languageHint === "multi") {
-    languageRank = 2;
-    languageLabel = "Multi";
-  } else if (
-    (
-      FOREIGN_MARKER_RE.test(text) &&
-      !ENGLISH_MARKER_RE.test(text) &&
-      !MULTI_MARKER_RE.test(text)
-    ) ||
-    languageHint === "foreign"
-  ) {
-    languageRank = 4;
-    languageLabel = "Foreign";
-  }
+  const evidence = sourceAudioEvidence(item, "", languageHint);
+  const { state, verified: languageVerified } = evidence;
+  const languageRank = audioEvidenceRank(evidence);
+  const languageLabel = state === "commentary" ? "Commentary only" :
+    state === "silent" ? "No audio" :
+      ["English verified", "English tagged", "Multi", "Unknown", "Foreign"][languageRank];
 
   const release = sourceReleaseTier(item);
   const audio = sourceAudioTier(item);
 
   return {
+    audioState: state,
     languageRank,
     languageLabel,
     languageVerified,

@@ -1369,6 +1369,10 @@ export default function VideoPlayer({
     { mediaType: playbackMediaType, episodeContext: episodeHealthContext }
   );
 
+  const blockedForRecovery = new Set(
+    sortedSourceEntries.filter(entry => entry.autoBlocked).map(entry => entry.index)
+  );
+
   const smartMediaContext = {
     mediaType: playbackMediaType,
     imdbId: source?.imdbId ?? source?.imdb_id ?? "",
@@ -1384,8 +1388,8 @@ export default function VideoPlayer({
     playbackMediaType === "live"
       ? null
       : bestSmartUpgradeEntry(
-          sortedSourceEntries.filter(({ item }) =>
-            sourceIsUserSelectable(item)
+          sortedSourceEntries.filter(({ item, autoBlocked }) =>
+            !autoBlocked && sourceIsUserSelectable(item)
           )
         );
 
@@ -1453,9 +1457,9 @@ export default function VideoPlayer({
    */
   const hasNonAioTorrentPlaybackCandidate =
     playbackMediaType !== "live" &&
-    sourcesForSelector.some(
-      (item) =>
-        sourceIsUserSelectable(item) &&
+    sortedSourceEntries.some(
+      ({ item, autoBlocked }) =>
+        !autoBlocked && sourceIsUserSelectable(item) &&
         sourceIsTorrentPlaybackCandidate(item) &&
         !sourceIsAioStreamsCandidate(item) &&
         detectLanguagePreference(item) !== "foreign"
@@ -1498,7 +1502,8 @@ export default function VideoPlayer({
 
   const automaticReadySourceIndex =
     selectableSourceEntries.find(
-      ({ item, index, languageRank }) => {
+      ({ item, index, languageRank, autoBlocked }) => {
+        if (autoBlocked) return false;
         const type = String(item?.type || "").trim().toLowerCase();
 
         return Boolean(
@@ -1533,6 +1538,7 @@ export default function VideoPlayer({
 
     if (
       !item ||
+      entry.autoBlocked ||
       failedSourcesRef.current.has(index) ||
       (playbackMediaType === "tv" && (!episodeAutoplayCanTrustSource(item) || hasUnusableEpisodeAudio(item))) ||
       sourceNeedsCaching(item)
@@ -1651,7 +1657,7 @@ export default function VideoPlayer({
       const type = String(item?.type || "").toLowerCase();
 
       return Boolean(
-        sourceIsUserSelectable(item) &&
+        !entry.autoBlocked && sourceIsUserSelectable(item) &&
           !failedSourcesRef.current.has(entry?.index) &&
           (playbackMediaType !== "tv" || episodeAutoplayCanTrustSource(item)) &&
           Number(entry?.languageRank ?? 3) <= 3 &&
@@ -1681,7 +1687,7 @@ export default function VideoPlayer({
           const item = entry?.item;
 
           return Boolean(
-            sourceIsUserSelectable(item) &&
+            !entry.autoBlocked && sourceIsUserSelectable(item) &&
               !failedSourcesRef.current.has(entry?.index) &&
               (playbackMediaType !== "tv" || episodeAutoplayCanTrustSource(item)) &&
               sourceIsTorrentPlaybackCandidate(item) &&
@@ -2514,6 +2520,7 @@ export default function VideoPlayer({
 
         if (
           index === fromIndex ||
+          (!liveFailover && blockedForRecovery.has(index)) ||
           failedSourcesRef.current.has(index) ||
           (candidateHash && failedTorrentHashesRef.current.has(candidateHash)) ||
           candidate?.diagnostic ||
@@ -8120,6 +8127,7 @@ export default function VideoPlayer({
           if (
             index === activeIdx ||
             state.abandoned.has(index) ||
+            blockedForRecovery.has(index) ||
             failedSourcesRef.current.has(index) ||
             candidate?.diagnostic ||
             candidate?.type === "status" ||
@@ -9153,7 +9161,7 @@ export default function VideoPlayer({
     }
     if (scanSourceKey) scan.tried.add(websiteAttemptKey(active, activeIdx));
     const candidates = selectableSourceEntries.filter(({item,index}) =>
-      index !== activeIdx && !failedSourcesRef.current.has(index) &&
+      index !== activeIdx && !blockedForRecovery.has(index) && !failedSourcesRef.current.has(index) &&
       (!sourceNeedsCaching(item) || canResolveWebsiteTorrent(item)) &&
       (playbackMediaType !== "tv" || (episodeAutoplayCanTrustSource(item) && !hasUnusableEpisodeAudio(item))) &&
       !scan.tried.has(websiteAttemptKey(item,index)) &&
@@ -10544,6 +10552,7 @@ export default function VideoPlayer({
         .map((item, index) => {
           if (
             index === activeIdx ||
+            blockedForRecovery.has(index) ||
             failedSourcesRef.current.has(index) ||
             item?.diagnostic ||
             item?.type === "status" ||

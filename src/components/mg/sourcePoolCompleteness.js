@@ -156,13 +156,10 @@ export const mergeCompleteSourcePool = (
     );
 
   const pinWaitingStatus =
-    (
-      options?.preservePublishedStatus ===
-        true ||
-      episodeFallbackOnly
-    ) &&
-    publishedReal.length === 0 &&
-    publishedStatus.length > 0;
+    publishedStatus.length > 0 && (
+      (published[0]?.diagnostic && published[0]?.holdAutoplay === true) ||
+      (publishedReal.length === 0 && (options?.preservePublishedStatus === true || episodeFallbackOnly))
+    );
 
   return pinWaitingStatus
     ? [

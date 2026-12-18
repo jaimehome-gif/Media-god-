@@ -24,7 +24,7 @@ export const exactPlaybackSourceLabel = (source, selectedFile = "") => {
     String(source?.magnet || source?.magnetLink || "").match(/btih:([a-f0-9]{40}|[a-f0-9]{64})/i)?.[1] || "";
   const identity = hash || String(source?.id || source?.src || source?.url || "").trim();
   if (!identity) return "";
-  const file = String(selectedFile || source?.fileIdx || source?.file_idx || "");
+  const file = String(selectedFile === "" ? source?.fileIdx ?? source?.file_idx ?? "" : selectedFile);
   const raw = [source?.addon || source?.debridProvider || source?.sourceName || "", identity, file].join("|");
   let digest = 2166136261;
   let second = 0x811c9dc7 ^ 0x9e3779b9;
@@ -277,11 +277,10 @@ const scoreRecord = (record, includeNoSound = false) => {
   return score;
 };
 
-const deviceAndTraitAdjustment = (label, profile) => {
+const deviceAndTraitAdjustment = (label, profile, store = readStore()) => {
   const source = baseSourceKey(label);
   if (!source) return 0;
 
-  const store = readStore();
   const deviceSpecific = scoreRecord(store[sourceDeviceKey(label, profile)], true);
   const traitScores = traitKeysFor(label, profile)
     .map((key) => scoreRecord(store[key]))
@@ -297,8 +296,9 @@ const deviceAndTraitAdjustment = (label, profile) => {
 
 export const devicePlaybackReliabilityAdjustment = (
   label,
-  profile = getPlaybackDeviceProfile()
-) => deviceAndTraitAdjustment(label, profile);
+  profile = getPlaybackDeviceProfile(),
+  store = undefined
+) => deviceAndTraitAdjustment(label, profile, store);
 
 export const playbackReliabilityAdjustment = (
   label,
@@ -312,8 +312,18 @@ export const playbackReliabilityAdjustment = (
 
   return Math.round(
     generic * 0.25 +
-      deviceAndTraitAdjustment(label, profile)
+      deviceAndTraitAdjustment(label, profile, store)
   );
+};
+
+export const createNoSoundCheck = (profile = getPlaybackDeviceProfile()) => {
+  const store = readStore();
+  if (!Object.keys(store).length) return () => false;
+  return item => {
+    if (!item) return false;
+    const label = exactPlaybackSourceLabel(item);
+    return Boolean(label && fresh(store[sourceDeviceKey(label, profile)]?.lastNoSound, NO_SOUND_TTL));
+  };
 };
 
 export const hasRecentNoSoundHistory = (
