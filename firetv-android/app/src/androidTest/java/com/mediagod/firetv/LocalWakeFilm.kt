@@ -1,5 +1,16 @@
 package com.mediagod.firetv
 
+import android.app.Activity
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.view.PixelCopy
+import android.view.SurfaceView
+import android.view.ViewGroup
+import android.view.accessibility.AccessibilityNodeInfo
+import androidx.core.view.descendants
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import android.graphics.Bitmap
 import android.graphics.Color
 import androidx.test.platform.app.InstrumentationRegistry
@@ -68,16 +79,75 @@ internal class LocalWakeFilm(name: String = "wake-film.mp4") : Closeable {
         if (!request.startsWith("HEAD ")) out.write(bytes, start, length)
     }
 
+    private var surfaces = emptyList<SurfaceView>()
+    private var focused = false
+    private var copyStatus = "pending"
+
+    // Run on the activity thread to pick up any newly inflated/replaced surfaces.
+    fun observe(activity: Activity) {
+        val root = requireNotNull(activity.findViewById<ViewGroup>(android.R.id.content))
+        focused = activity.hasWindowFocus()
+        surfaces = root.descendants.filterIsInstance<SurfaceView>()
+            .filter { it.isShown && it.width > 1 && it.height > 1 && it.holder.surface.isValid }
+            .toList()
+    }
+
+    fun diagnostics() = "focus=$focused surfaces=${surfaces.size} copy=$copyStatus " +
+        "window=${instrumentation.uiAutomation.rootInActiveWindow?.packageName}"
+
     fun hasPicture() = pictureBrightness() != null
 
-    // Check the actual rendered video. UI labels alone must never pass.
+    // On a fresh emulator Android can cover the player with its first-run
+    // immersive tutorial. Only dismiss that specific system acknowledgement.
+    private fun dismissImmersiveTutorial() {
+        val root = instrumentation.uiAutomation.rootInActiveWindow ?: return
+        if (root.packageName?.toString() !in setOf("com.android.systemui", "android")) return
+        val hint = root.findAccessibilityNodeInfosByText("full screen") +
+            root.findAccessibilityNodeInfosByText("full-screen")
+        if (hint.isEmpty()) return
+        root.findAccessibilityNodeInfosByText("Got it").firstOrNull {
+            it.isClickable && it.text?.toString().equals("Got it", ignoreCase = true)
+        }?.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+    }
+
     fun pictureBrightness(): Int? {
+        if (!focused) dismissImmersiveTutorial()
+        if (Build.VERSION.SDK_INT >= 24) {
+            // PixelCopy samples the decoded frame, independent of the controls.
+            // A transparent subtitle plane cannot satisfy the colour test.
+            for (surface in surfaces) {
+                val pixels = Bitmap.createBitmap(64, 36, Bitmap.Config.ARGB_8888)
+                val done = CountDownLatch(1)
+                var status = -1
+                try {
+                    PixelCopy.request(surface, pixels, { result ->
+                        status = result
+                        done.countDown()
+                    }, Handler(Looper.getMainLooper()))
+                } catch (_: IllegalArgumentException) {
+                    pixels.recycle()
+                    continue
+                }
+                if (!done.await(750, TimeUnit.MILLISECONDS)) {
+                    copyStatus = "timeout"
+                    continue
+                }
+                copyStatus = status.toString()
+                if (status == PixelCopy.SUCCESS) {
+                    measure(pixels)?.let { return it }
+                } else pixels.recycle()
+            }
+        }
+        // Use the composed display as well for devices without PixelCopy.
         val screen = instrumentation.uiAutomation.takeScreenshot() ?: return null
         val sample = Bitmap.createScaledBitmap(screen, 64, 36, false)
         val pixels = sample.copy(Bitmap.Config.ARGB_8888, false)
         sample.recycle()
         screen.recycle()
-        if (pixels == null) return null
+        return pixels?.let { measure(it) }
+    }
+
+    private fun measure(pixels: Bitmap): Int? {
         var total = 0
         var count = 0
         for (y in 6..18) for (x in 12..51) {

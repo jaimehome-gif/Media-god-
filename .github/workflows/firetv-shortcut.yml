@@ -155,8 +155,14 @@ jobs:
           profile: pixel_2
           disable-animations: true
           script: |
-            gradle -p firetv-android :app:connectedDebugAndroidTest --stacktrace
-            for attempt in {1..25}; do gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name firetv-shortcut && break; sleep 12; done
+            adb shell input keyevent KEYCODE_WAKEUP
+            adb shell wm dismiss-keyguard
+            adb shell settings put secure immersive_mode_confirmations confirmed
+            adb shell settings put system accelerometer_rotation 0
+            adb shell settings put system user_rotation 1
+            adb shell cmd statusbar collapse
+            gradle -p firetv-android :app:connectedDebugAndroidTest --stacktrace || (adb logcat -b events -d | grep -E 'input_focus|wm_set_resumed_activity|am_anr' | tail -80; exit 1)
+            for attempt in $(seq 1 25); do gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name firetv-shortcut && break; sleep 12; done
             sha256sum -c SHA256SUMS.txt
             adb uninstall com.mediagod.firetv || true
             adb install prior.apk

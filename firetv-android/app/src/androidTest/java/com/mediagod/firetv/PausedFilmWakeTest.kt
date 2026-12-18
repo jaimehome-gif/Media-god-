@@ -53,7 +53,7 @@ class PausedFilmWakeTest {
                 }
                 // Keep the player paused longer than a VLC clock update to catch autoplay.
                 SystemClock.sleep(1_200L)
-                val held = sample(scenario)
+                val held = sample(scenario, film)
                 assertTrue("Pause position changed: $paused -> $restored -> $held",
                     !held.playing && held.attached && abs(held.timeMs - paused.timeMs) <= 600L)
                 assertTrue("Picture vanished while paused: $held", film.hasPicture())
@@ -85,9 +85,10 @@ class PausedFilmWakeTest {
         val brightness: Int = -1
     )
 
-    private fun sample(scenario: ActivityScenario<CompatibilityPlayerActivity>): Sample {
+    private fun sample(scenario: ActivityScenario<CompatibilityPlayerActivity>, film: LocalWakeFilm): Sample {
         var current: Sample? = null
         scenario.onActivity { activity ->
+            film.observe(activity)
             val player = decoder.get(activity) as? MediaPlayer
             current = Sample(player?.time ?: -1L, player?.length ?: -1L, player?.isPlaying == true,
                 player?.vlcVout?.areViewsAttached() == true, activity.hasWindowFocus(),
@@ -106,13 +107,13 @@ class PausedFilmWakeTest {
         var last: Sample? = null
         var brightest = -1
         while (SystemClock.elapsedRealtime() < deadline && scenario.state != Lifecycle.State.DESTROYED) {
-            val state = sample(scenario)
+            val state = sample(scenario, film)
             val frame = state.copy(brightness = film.pictureBrightness() ?: -1)
             last = frame
             brightest = maxOf(brightest, frame.brightness)
             if (ready(frame) && frame.focus && frame.attached && frame.brightness >= 0) return frame
             SystemClock.sleep(150L)
         }
-        throw AssertionError("VLC $phase timed out, lifecycle=${scenario.state}, last=$last, brightest=$brightest")
+        throw AssertionError("VLC $phase timed out, lifecycle=${scenario.state}, last=$last, brightest=$brightest ${film.diagnostics()}")
     }
 }

@@ -98,6 +98,7 @@ class Media3ScreensaverTest {
         while (SystemClock.elapsedRealtime() < deadline) {
             var positionMs = -1L
             scenario.onActivity { activity ->
+                film.observe(activity)
                 val player = activity.currentPlayer() as? ExoPlayer
                 if (player == null) {
                     status = "no attached Media3 player"
@@ -122,6 +123,6 @@ class Media3ScreensaverTest {
             SystemClock.sleep(100)
         }
         throw AssertionError("No visible Media3 picture during $stage. Expected playing=$playing " +
-            "after $afterMs ms, $pictureChecks picture checks. $status")
+            "after $afterMs ms, $pictureChecks picture checks. $status ${film.diagnostics()}")
     }
 }
