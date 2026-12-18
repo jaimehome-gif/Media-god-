@@ -34,7 +34,7 @@ test("Media God social login in Chromium", {
   });
   t.after(() => browser.close());
 
-  async function visit(subtest, start, { native, retry, cancelOnce, missingSession, approved, lateApproval } = {}) {
+  async function visit(subtest, start, { native, retry, cancelOnce, missingSession, approved, lateApproval, provider = "google" } = {}) {
     const context = await browser.createBrowserContext();
     subtest.after(() => context.close());
     const page = await context.newPage();
@@ -61,7 +61,9 @@ test("Media God social login in Chromium", {
         if (path === "/app.js") return req.respond({ contentType: "text/javascript", body: script });
         if (req.resourceType() === "document") return html('<div id="root"></div><script src="/app.js"></script>');
       }
-      if (url.origin !== identity) return req.abort();
+      const oauthPath = "/auth/oauth/" + provider + "/start";
+      const startHost = provider === "apple" ? "https://auth.underworldhub.co.uk" : identity;
+      if (url.origin !== (path === oauthPath ? startHost : identity)) return req.abort();
       const headers = {
         "Access-Control-Allow-Origin": site,
         "Access-Control-Allow-Methods": "GET,POST,PATCH,OPTIONS",
@@ -74,10 +76,10 @@ test("Media God social login in Chromium", {
       });
       if (path === "/auth/providers") {
         if (retry && count(path) === 1) return json({ error: "Temporarily down" }, 503);
-        return json({ providers });
+        return json({ providers: providers.map(p => p.id === provider ? {...p, configured:true} : p) });
       }
       if (path === "/auth/config") return json({ registration_ready: true });
-      if (path === "/auth/oauth/google/start") {
+      if (path === oauthPath && url.searchParams.get("return_to") === site) {
         const target = cancelOnce && count(path) === 1
           ? "/login?social_error=cancelled" : "/auth/callback#ticket=" + mockTicket;
         return html("<script>location.replace(" + JSON.stringify(site + target) + ")</script>");
@@ -87,8 +89,8 @@ test("Media God social login in Chromium", {
         return json(missingSession ? {} : mockSession);
       }
       if (path === "/auth/device/start") {
-        if (JSON.parse(req.postData()).provider !== "google") return json({}, 400);
-        return json({provider:"google", user_code:"ABCDE234", device_token:"D".repeat(43), expires_in:600, interval:3,
+        if (JSON.parse(req.postData()).provider !== provider) return json({}, 400);
+        return json({provider, user_code:"ABCDE234", device_token:"D".repeat(43), expires_in:600, interval:3,
           verification_url:site + "/device-login"});
       }
       if (path === "/auth/device/status") {
@@ -100,7 +102,7 @@ test("Media God social login in Chromium", {
       if (path === "/auth/me") return json(mockUser);
       if (path === "/auth/device/verify" || path === "/auth/device/approve") {
         if (JSON.parse(req.postData()).user_code !== "ABCDE234") return json({}, 404);
-        return json(path.endsWith("/verify") ? {ready:true, provider:"google"} : {ok:true, provider:"google"});
+        return json(path.endsWith("/verify") ? {ready:true, provider} : {ok:true, provider});
       }
       return json({});
     });
@@ -192,6 +194,31 @@ test("Media God social login in Chromium", {
         await page.waitForFunction(() => /device approved successfully/i.test(document.body.innerText));
         assert.equal(count("/auth/device/approve"), 1);
       }
+    });
+  }
+
+  for (const label of ["Facebook", "Microsoft", "Apple"]) {
+    const provider = label.toLowerCase();
+    await t.test(label + " uses its registered start host and returns to pairing when enabled", async st => {
+      const {page,count} = await visit(st, "/login?returnTo=%2Fdevice-login", { provider });
+      const button = await page.waitForFunction(text => [...document.querySelectorAll("button")]
+        .find(b => !b.disabled && b.innerText.trim() === "Continue with " + text), {}, label);
+      await button.asElement().click();
+      await page.waitForSelector("#mg-device-code");
+      assert.equal(count("/auth/oauth/" + provider + "/start"),1);
+      assert.equal(count("/auth/oauth/exchange"),1);
+      assert.equal(count("/auth/device/approve"),0);
+    });
+    await t.test("Fire TV starts device pairing for " + label + " when enabled", async st => {
+      const {page,count} = await visit(st, "/login", { native:true, provider });
+      const button = await page.waitForFunction(text => [...document.querySelectorAll("button")]
+        .find(b => !b.disabled && b.innerText.trim() === "Continue with " + text), {}, label);
+      await button.asElement().focus();
+      await page.keyboard.press("Enter");
+      await page.waitForSelector('[aria-label="Eight-character device code"]');
+      assert.equal(count("/auth/device/start"),1);
+      assert.equal(count("/auth/oauth/" + provider + "/start"),0);
+      assert.equal(count("/auth/oauth/google/start"),0);
     });
   }
 
