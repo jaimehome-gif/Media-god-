@@ -47,7 +47,12 @@ async function visit(path,expected) {
 try {
   await visit('/login','Welcome back');
   await page.waitForSelector('input[type="password"]', {timeout:15000});
-  assert.equal(await page.evaluate(()=>document.querySelectorAll('input[type="password"]').length),1,'login has password field');
+  // The separate original-account recovery form has its own password input.
+  const loginFields = await page.evaluate(() => {
+    const form = document.querySelector('input#password[name="password"][type="password"]')?.form;
+    return form?.querySelectorAll('input[type="password"]').length;
+  });
+  assert.equal(loginFields,1,'the main login form has one password field');
   await checkSocialChoices();
   const browse=await page.evaluate(()=>document.body.innerText);
   assert.match(browse,/\b(?:Browse without signing in|Skip for now)\b/, 'Guest skip option preserved');
