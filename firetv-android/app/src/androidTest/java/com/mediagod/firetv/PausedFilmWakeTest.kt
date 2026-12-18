@@ -1,28 +1,28 @@
 package com.mediagod.firetv
 
-import android.accessibilityservice.AccessibilityService
+import android.content.Context
 import android.content.Intent
 import android.os.SystemClock
-import android.provider.Settings
 import android.view.KeyEvent
-import android.view.accessibility.AccessibilityNodeInfo
+import androidx.lifecycle.Lifecycle
+import androidx.test.core.app.ActivityScenario
+import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import androidx.test.platform.app.InstrumentationRegistry
 import org.json.JSONObject
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.videolan.libvlc.MediaPlayer
 import kotlin.math.abs
 
 @RunWith(AndroidJUnit4::class)
 class PausedFilmWakeTest {
-    private val instrumentation = InstrumentationRegistry.getInstrumentation()
-    private val app = instrumentation.targetContext
-    private val ui get() = instrumentation.uiAutomation
+    // Debug builds keep the real activity in the instrumentation process.
+    // Inspect LibVLC itself, independently of hidden transport controls.
+    private val decoder = CompatibilityPlayerActivity::class.java.getDeclaredField("vlcPlayer")
+        .apply { isAccessible = true }
 
-    // LibVLC runs in :compatibility_player. ActivityScenario only tracks
-    // activities in the instrumentation process, so use the real TV controls
-    // and composed display instead of inspecting a second, test-only player.
     @Test
     fun stoppedWhilePausedReturnsAtSamePositionAndPlaysMovingVideo() {
         LocalWakeFilm().use { film ->
@@ -33,102 +33,86 @@ class PausedFilmWakeTest {
                 .put("url", film.url)
                 .put("live", false)
                 .put("forceSoftwareVideoDecode", true)
-                .put("startPositionMs", 14_000L)
-            app.startActivity(Intent(app, CompatibilityPlayerActivity::class.java)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                .putExtra(PlayerActivity.EXTRA_PAYLOAD, payload.toString()))
-            try {
-                await("No video before pause") { film.hasPicture() }
-                await("Film did not reach its requested start point") { positionMs() >= 14_500L }
-                toggle()
-                await("Play button did not reflect pause") { playButton()?.text?.toString() == "▶" }
-                // The native progress UI refreshes at 500 ms intervals.
-                SystemClock.sleep(750L)
-                val pausedAt = readPosition()
-                assertTrue("Expected a non-zero pause point, got $pausedAt", pausedAt >= 14_000L)
+                .put("startPositionMs", 5_000L)
+            val intent = Intent(ApplicationProvider.getApplicationContext<Context>(),
+                CompatibilityPlayerActivity::class.java)
+                .putExtra(PlayerActivity.EXTRA_PAYLOAD, payload.toString())
 
-                // An opaque system activity forces onPause/onStop and loss
-                // of the video surface, without altering screensaver settings.
-                app.startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                await("System activity never covered the player") {
-                    ui.rootInActiveWindow?.packageName?.toString()?.contains("settings", true) == true
+            ActivityScenario.launch<CompatibilityPlayerActivity>(intent).use { scenario ->
+                awaitVideo(scenario, film, "startup") { it.playing && it.timeMs >= 5_500L }
+                scenario.press(KeyEvent.KEYCODE_MEDIA_PAUSE)
+                val paused = awaitVideo(scenario, film, "pause") { !it.playing && it.timeMs >= 5_000L }
+
+                // Cover the entire activity and allow the old SurfaceView to be destroyed.
+                scenario.moveToState(Lifecycle.State.CREATED)
+                SystemClock.sleep(500L)
+                scenario.moveToState(Lifecycle.State.RESUMED)
+                val restored = awaitVideo(scenario, film, "wake") {
+                    assertFalse("Film resumed without Play: $it", it.playing)
+                    abs(it.timeMs - paused.timeMs) <= 600L
                 }
-                SystemClock.sleep(1_500L)
-                assertTrue(ui.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK))
-                await("Player did not return paused") { playButton()?.text?.toString() == "▶" }
-                await("No restored pause picture") { film.hasPicture() }
+                // Keep the player paused longer than a VLC clock update to catch autoplay.
                 SystemClock.sleep(1_200L)
-                val restored = readPosition()
-                assertTrue("Paused timeline jumped from $pausedAt ms to $restored ms",
-                    abs(pausedAt - restored) <= 600L)
+                val held = sample(scenario)
+                assertTrue("Pause position changed: $paused -> $restored -> $held",
+                    !held.playing && held.attached && abs(held.timeMs - paused.timeMs) <= 600L)
+                assertTrue("Picture vanished while paused: $held", film.hasPicture())
 
-                toggle()
-                await("Play did not continue from pause") { positionMs() >= pausedAt + 1_000L }
-                // The movie alternates cyan and teal each second. Require a
-                // changing image as well as time progress to catch frozen video.
-                var first = -1
-                await("Time advanced with black or frozen video") {
-                    val now = film.pictureBrightness() ?: return@await false
-                    if (first < 0) first = now
-                    abs(now - first) > 50
+                scenario.press(KeyEvent.KEYCODE_MEDIA_PLAY)
+                val first = awaitVideo(scenario, film, "Play") {
+                    it.playing && it.timeMs >= paused.timeMs + 400L
                 }
-            } finally {
-                if (ui.rootInActiveWindow?.packageName == app.packageName) {
-                    ui.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
+                // The fixture changes colour every second. A moving clock with
+                // a frozen last frame must fail, even when audio would continue.
+                awaitVideo(scenario, film, "moving picture after Play") {
+                    it.playing && it.timeMs >= paused.timeMs + 1_000L &&
+                        abs(it.brightness - first.brightness) > 50
                 }
             }
         }
     }
 
-    private fun controls(): AccessibilityNodeInfo? {
-        val root = ui.rootInActiveWindow ?: return null
-        if (root.packageName != app.packageName) return null
-        // Show the controls again if the TV auto-hid them during a long wake.
-        if (root.findAccessibilityNodeInfosByText("Pause or play video").isEmpty()) {
-            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_UP)
-            return null
-        }
-        return root
-    }
-
-    private fun playButton() = controls()?.findAccessibilityNodeInfosByText("Pause or play video")
-        ?.firstOrNull { it.isClickable && it.isVisibleToUser }
-
-    private fun toggle() {
-        await("Could not press Play/Pause") {
-            playButton()?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+    private fun ActivityScenario<CompatibilityPlayerActivity>.press(code: Int) {
+        onActivity { activity ->
+            assertTrue(activity.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code)))
+            activity.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
         }
     }
 
-    private fun readPosition(): Long {
-        var position = -1L
-        await("Paused film has no timeline") {
-            position = positionMs()
-            position >= 0L
+    private data class Sample(
+        val timeMs: Long, val durationMs: Long, val playing: Boolean, val attached: Boolean,
+        val focus: Boolean, val state: Int, val videoTrack: Int, val seekable: Boolean,
+        val brightness: Int = -1
+    )
+
+    private fun sample(scenario: ActivityScenario<CompatibilityPlayerActivity>): Sample {
+        var current: Sample? = null
+        scenario.onActivity { activity ->
+            val player = decoder.get(activity) as? MediaPlayer
+            current = Sample(player?.time ?: -1L, player?.length ?: -1L, player?.isPlaying == true,
+                player?.vlcVout?.areViewsAttached() == true, activity.hasWindowFocus(),
+                player?.playerState ?: -1, player?.videoTrack ?: -1, player?.isSeekable == true)
         }
-        return position
+        return requireNotNull(current)
     }
 
-    private fun positionMs(): Long {
-        fun findProgress(node: AccessibilityNodeInfo): AccessibilityNodeInfo.RangeInfo? {
-            if (node.className == "android.widget.SeekBar") return node.rangeInfo
-            for (i in 0 until node.childCount) {
-                val child = node.getChild(i) ?: continue
-                findProgress(child)?.let { return it }
-            }
-            return null
-        }
-        val range = controls()?.let { findProgress(it) } ?: return -1L
-        if (range.max <= 0) return -1L
-        return (range.current * 60_000 / range.max).toLong()
-    }
-
-    private fun await(message: String, predicate: () -> Boolean) {
-        val stop = SystemClock.elapsedRealtime() + 15_000L
-        do {
-            if (predicate()) return
+    private fun awaitVideo(
+        scenario: ActivityScenario<CompatibilityPlayerActivity>,
+        film: LocalWakeFilm,
+        phase: String,
+        ready: (Sample) -> Boolean
+    ): Sample {
+        val deadline = SystemClock.elapsedRealtime() + 20_000L
+        var last: Sample? = null
+        var brightest = -1
+        while (SystemClock.elapsedRealtime() < deadline && scenario.state != Lifecycle.State.DESTROYED) {
+            val state = sample(scenario)
+            val frame = state.copy(brightness = film.pictureBrightness() ?: -1)
+            last = frame
+            brightest = maxOf(brightest, frame.brightness)
+            if (ready(frame) && frame.focus && frame.attached && frame.brightness >= 0) return frame
             SystemClock.sleep(150L)
-        } while (SystemClock.elapsedRealtime() < stop)
-        throw AssertionError(message)
+        }
+        throw AssertionError("VLC $phase timed out, lifecycle=${scenario.state}, last=$last, brightest=$brightest")
     }
 }

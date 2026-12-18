@@ -15,6 +15,6 @@ The following are the original SHA-256 values from the signed release's source. 
 
 ## Verification
 
-Run npm run test:regression and the Fire TV connected Android tests. A local test-only video changes colour once a second. The emulator covers the VLC player with a system activity, checks the paused picture and timeline, then checks that the picture changes after Play. Media3 also exercises a pause with no stop, a full stop, and activity recreation. The signed upgrade check installs version 1.4.130 followed by 1.4.131.
+Run npm run test:regression and the Fire TV connected Android tests. Two local, video-only clips change colour once a second. The emulator stops and resumes the VLC activity, checks the paused picture and timeline, then checks that the picture changes after Play. The debug manifest keeps the player in the test process so the checks can read the actual playback clock. The signed release retains the separate player process. Media3 also exercises a pause with no stop, a full stop, and activity recreation. The signed upgrade check installs version 1.4.130 followed by 1.4.131.
 
 Physical Fire Stick acceptance is outstanding. Before promoting, pause a film and an episode, wait for the actual screensaver, wake with a directional button, check that the picture returns without sound or timeline movement, and press Play to verify moving video and sound at the bookmark. Repeat, including a second wake, seek, Back, Continue Watching, and ordinary Live TV playback.

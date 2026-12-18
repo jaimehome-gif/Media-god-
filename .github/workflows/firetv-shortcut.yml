@@ -113,7 +113,10 @@ jobs:
   device:
     name: Fire TV device tests and signed upgrade
     runs-on: ubuntu-latest
-    needs: signed
+    needs: ffmpeg-extension
+    permissions:
+      actions: read
+      contents: read
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
@@ -121,9 +124,6 @@ jobs:
         with:
           name: ffmpeg-firetv-android
           path: firetv-android/app/libs
-      - uses: actions/download-artifact@v4
-        with:
-          name: firetv-shortcut
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -139,7 +139,6 @@ jobs:
           set -euo pipefail
           curl --retry 3 -fsSL "https://github.com/$GITHUB_REPOSITORY/releases/download/firetv-1.4.130/Media-God-Fire-TV.apk" -o prior.apk
           echo '87ccff13425aeb8c5c6db089f8af0d24348a97ec5534281051cb43692508a597  prior.apk' | sha256sum -c
-          sha256sum -c SHA256SUMS.txt
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -147,6 +146,8 @@ jobs:
           sudo udevadm trigger --name-match=kvm || true
       - name: Run playback lifecycle regression on emulator
         uses: reactivecircus/android-emulator-runner@v2
+        env:
+          GH_TOKEN: ${{ github.token }}
         with:
           api-level: 35
           target: google_apis
@@ -155,6 +156,8 @@ jobs:
           disable-animations: true
           script: |
             gradle -p firetv-android :app:connectedDebugAndroidTest --stacktrace
+            for attempt in {1..25}; do gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name firetv-shortcut && break; sleep 12; done
+            sha256sum -c SHA256SUMS.txt
             adb uninstall com.mediagod.firetv || true
             adb install prior.apk
             adb install -r Media-God-Fire-TV.apk
@@ -172,7 +175,7 @@ jobs:
           retention-days: 7
   shortcut:
     name: Publish separate versioned download
-    needs: [regression, device]
+    needs: [regression, signed, device]
     if: github.repository == 'jaimehome-gif/Media-god-' && github.ref == 'refs/heads/release/firetv-pause-wake-1.4.131'
     runs-on: ubuntu-latest
     permissions:

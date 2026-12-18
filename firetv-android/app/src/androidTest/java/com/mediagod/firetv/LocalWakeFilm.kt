@@ -14,18 +14,19 @@ import kotlin.concurrent.thread
  * Seekable, test-only video. Both native players accept HTTP URLs. Nothing
  * leaves this device and only the fixture is served, on an ephemeral port.
  *
+ * Video-only so a headless emulator's audio clock cannot stall the test.
  * Recreate androidTest/assets/wake-film.mp4 with:
  * ffmpeg -f lavfi -i 'color=c=cyan:s=256x144:r=10:d=60' \
- *   -f lavfi -i 'anullsrc=r=24000:cl=mono:d=60' \
  *   -vf "drawbox=c=0x009999:t=fill:enable='gte(mod(t,2),1)'" \
- *   -c:v libx264 -g 10 -profile:v baseline -pix_fmt yuv420p -c:a aac \
- *   -metadata:s:a:0 language=eng -movflags +faststart wake-film.mp4
+ *   -an -c:v libx264 -g 10 -profile:v baseline -pix_fmt yuv420p -movflags +faststart wake-film.mp4
+ * For wake-media3.webm use the same input/filter and -an -c:v libvpx -g 10 -pix_fmt yuv420p.
  */
-internal class LocalWakeFilm : Closeable {
+internal class LocalWakeFilm(name: String = "wake-film.mp4") : Closeable {
+    private val mime = if (name.endsWith(".webm")) "video/webm" else "video/mp4"
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
-    private val bytes = instrumentation.context.assets.open("wake-film.mp4").use { it.readBytes() }
+    private val bytes = instrumentation.context.assets.open(name).use { it.readBytes() }
     private val server = ServerSocket(0, 4, InetAddress.getByName("127.0.0.1"))
-    val url = "http://127.0.0.1:${server.localPort}/wake-film.mp4"
+    val url = "http://127.0.0.1:${server.localPort}/$name"
 
     private val worker = thread(name = "wake-film", isDaemon = true) {
         while (!server.isClosed) {
@@ -60,7 +61,7 @@ internal class LocalWakeFilm : Closeable {
         val headers = buildString {
             append(if (range == null) "HTTP/1.1 200 OK\r\n" else "HTTP/1.1 206 Partial Content\r\n")
             if (range != null) append("Content-Range: bytes $start-$end/${bytes.size}\r\n")
-            append("Content-Type: video/mp4\r\nAccept-Ranges: bytes\r\n")
+            append("Content-Type: $mime\r\nAccept-Ranges: bytes\r\n")
             append("Content-Length: $length\r\nConnection: close\r\n\r\n")
         }
         out.write(headers.toByteArray())
@@ -69,8 +70,7 @@ internal class LocalWakeFilm : Closeable {
 
     fun hasPicture() = pictureBrightness() != null
 
-    // Sample the composed display, including the SurfaceView on the other
-    // side of the VLC process boundary. UI labels alone must never pass.
+    // Check the actual rendered video. UI labels alone must never pass.
     fun pictureBrightness(): Int? {
         val screen = instrumentation.uiAutomation.takeScreenshot() ?: return null
         val sample = Bitmap.createScaledBitmap(screen, 64, 36, false)

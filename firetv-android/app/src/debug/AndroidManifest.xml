@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <!-- ActivityScenario needs the real decoder in its instrumentation process.
+         The release build retains its separate compatibility player process. -->
+    <application>
+        <activity android:name=".CompatibilityPlayerActivity" tools:remove="android:process" />
+    </application>
+</manifest>
