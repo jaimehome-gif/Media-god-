@@ -3,7 +3,7 @@ import { lazy, Suspense } from "react";
 import { Toaster } from "@/components/ui/toaster"
 import { QueryClientProvider } from '@tanstack/react-query'
 import { queryClientInstance } from '@/lib/query-client'
-import { BrowserRouter as Router, Route, Routes, Navigate, Link } from 'react-router-dom';
+import { BrowserRouter as Router, Route, Routes, Navigate, Link, useLocation } from 'react-router-dom';
 import PageNotFound from './lib/PageNotFound';
 import { AuthProvider, useAuth } from '@/lib/AuthContext';
 import UserNotRegisteredError from '@/components/UserNotRegisteredError';
@@ -27,11 +27,10 @@ const BrowserDecoderTest = lazy(() => import("@/pages/BrowserDecoderTest"));
 const UpdatesHistory = lazy(() => import("@/components/mg/UpdatesView"));
 
 const AuthenticatedApp = () => {
-  const isSupportPath = typeof window !== 'undefined' && window.location.pathname.startsWith('/support');
-  const isDeviceLoginPath = typeof window !== 'undefined' && window.location.pathname === '/device-login';
-  const isPlayerRemotePath =
-    typeof window !== 'undefined' &&
-    window.location.pathname.startsWith('/remote/');
+  const { pathname } = useLocation();
+  const isSupportPath = pathname.startsWith('/support');
+  const isDeviceLoginPath = pathname === '/device-login';
+  const isPlayerRemotePath = pathname.startsWith('/remote/');
 
   const {
     isAuthenticated,
@@ -51,6 +50,12 @@ const AuthenticatedApp = () => {
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     );
+  }
+
+  // The return ticket is single use and short lived. An older session check
+  // must not delay the exchange or replace its route while it is pending.
+  if (pathname === "/auth/callback") {
+    return <SocialOAuthCallback />;
   }
 
   // Show loading spinner while checking app public settings or auth
@@ -95,7 +100,6 @@ const AuthenticatedApp = () => {
       <Route path="/forgot-password" element={publicOnly(<ForgotPassword />)} />
       <Route path="/reset-password" element={publicOnly(<ResetPassword />)} />
       <Route path="/verify-email" element={publicOnly(<VerifyEmail />)} />
-      <Route path="/auth/callback" element={<SocialOAuthCallback />} />
       <Route path="/device-login" element={<DeviceLogin />} />
       <Route path="/support" element={<SupportPage />} />
       <Route path="/support/updates" element={

@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { base44 } from "@/api/base44Client";
 import { isNativeFireTvPlayerAvailable } from "@/components/mg/nativeFireTvBridge";
+import { useSocialProviders, needsBrowserApproval, rememberSocialDestination } from "@/lib/useSocialProviders";
 import GoogleIcon from "@/components/GoogleIcon";
 
 export const FacebookIcon = ({ className = "w-5 h-5" }) => (
@@ -42,22 +43,17 @@ export const SOCIAL_LOGIN_PROVIDERS = [
  */
 export default function SocialLoginSection() {
   const [account, setAccount] = useState(null);
-  const [providers, setProviders] = useState([]);
+  const { availableProviders, socialStatus, retrySocial } = useSocialProviders();
   const [ready, setReady] = useState(false);
   const [linking, setLinking] = useState("");
   const [error, setError] = useState("");
-  const nativeApp = isNativeFireTvPlayerAvailable();
+  const nativeApp = isNativeFireTvPlayerAvailable() || needsBrowserApproval();
 
   useEffect(() => {
     let mounted = true;
-    Promise.allSettled([base44.auth.me(),base44.auth.getSocialProviders()])
-      .then(([identity,configuration]) => {
-        if (!mounted) return;
-        if (identity.status === "fulfilled") setAccount(identity.value);
-        if (configuration.status === "fulfilled") {
-          setProviders((configuration.value?.providers || []).filter(p => p.configured === true));
-        }
-      }).finally(() => { if (mounted) setReady(true); });
+    base44.auth.me().then(identity => {
+      if (mounted) setAccount(identity);
+    }).catch(() => {}).finally(() => { if (mounted) setReady(true); });
     return () => { mounted = false; };
   }, []);
 
@@ -68,6 +64,7 @@ export default function SocialLoginSection() {
     setError("");
     setLinking(provider);
     try {
+      rememberSocialDestination("/");
       await base44.auth.connectSocialProvider(provider);
       // The browser is redirected to the provider; its callback completes
       // the same account link. Never mark it connected before that proof.
@@ -91,7 +88,7 @@ export default function SocialLoginSection() {
         </p>
       ) : (
         <div className="mt-3 flex flex-wrap gap-2">
-          {SOCIAL_LOGIN_PROVIDERS.filter(p => providers.some(x => x.id === p.id)).map(({id,label,Icon}) => (
+          {SOCIAL_LOGIN_PROVIDERS.filter(p => availableProviders[p.id]).map(({id,label,Icon}) => (
             <button key={id} type="button"
               onClick={() => void linkProvider(id)} disabled={Boolean(linking)}
               className="flex min-h-11 items-center gap-2 rounded-lg border border-mg-green/30 bg-mg-green/10 px-3 py-2 text-sm font-semibold text-mg-green hover:bg-mg-green/20 disabled:opacity-50">
@@ -99,8 +96,13 @@ export default function SocialLoginSection() {
               {linking === id ? "Connecting…" : "Connect " + label}
             </button>
           ))}
-          {!providers.length && (
-            <p className="text-xs text-white/50">Social providers appear here when their independent Railway credentials are configured.</p>
+          {socialStatus === "unavailable" && (
+            <button type="button" onClick={retrySocial} className="text-sm text-mg-green underline">
+              Retry loading sign-in methods
+            </button>
+          )}
+          {socialStatus === "ready" && !Object.keys(availableProviders).length && (
+            <p className="text-xs text-white/60">No social sign-in methods are available right now.</p>
           )}
         </div>
       )}

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { ShieldCheck, Loader2 } from "lucide-react";
 import { base44 } from "@/api/base44Client";
@@ -7,19 +7,29 @@ import AuthLayout from "@/components/AuthLayout";
 export default function SocialOAuthCallback() {
   const [status, setStatus] = useState("verifying");
   const [message, setMessage] = useState("Completing your secure Media God sign-in…");
+  const exchange = useRef(null);
+  const [retryUrl, setRetryUrl] = useState("/login");
   useEffect(() => {
     // OAuth exchange tickets arrive only in a URL fragment so they aren't
     // transmitted to website servers, proxies or HTTP referrer headers.
-    const params = new URLSearchParams(window.location.hash.slice(1));
-    const ticket = params.get("ticket") || "";
-    window.history.replaceState(null, "", window.location.pathname);
-    if (!ticket) {
-      setStatus("error");
-      setMessage("Social login was interrupted. Start it again from the welcome screen.");
-      return;
+    try {
+      if (window.sessionStorage.getItem("mg:social-return-path") === "/device-login") {
+        setRetryUrl("/login?returnTo=%2Fdevice-login");
+      }
+    } catch { /* Retry on the local sign-in page. */ }
+    if (!exchange.current) {
+      const params = new URLSearchParams(window.location.hash.slice(1));
+      const ticket = params.get("ticket") || "";
+      window.history.replaceState(window.history.state, "", window.location.pathname);
+      if (!ticket) {
+        setStatus("error");
+        setMessage("Social login was interrupted. Start it again from the welcome screen.");
+        return;
+      }
+      exchange.current = base44.auth.exchangeSocialTicket(ticket);
     }
     let active = true;
-    base44.auth.exchangeSocialTicket(ticket).then(() => {
+    exchange.current.then(() => {
       if (!active) return;
       let target = "/";
       try {
@@ -45,7 +55,7 @@ export default function SocialOAuthCallback() {
       ) : (
         <>
           <p role="alert" className="mb-4 text-sm">{message}</p>
-          <Link className="text-primary underline" to="/login">Back to sign in</Link>
+          <Link className="text-primary underline" to={retryUrl}>Back to sign in</Link>
         </>
       )}
     </AuthLayout>

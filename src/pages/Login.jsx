@@ -10,7 +10,9 @@ import LegacyAccountBridge from "@/components/mg/LegacyAccountBridge";
 import PasswordVisibilityInput from "@/components/mg/PasswordVisibilityInput";
 import { SOCIAL_LOGIN_PROVIDERS } from "@/components/mg/SocialLoginSection";
 import { safeReturnTo } from "@/lib/authReturnTo";
-import { isNativeFireTvPlayerAvailable } from "@/components/mg/nativeFireTvBridge";
+import { useSocialProviders, needsBrowserApproval, rememberSocialDestination } from "@/lib/useSocialProviders";
+import { isAndroidMobileRuntime } from "@/components/mg/runtimePlatform";
+import { isNativeFireTvPlayerAvailable, openNativeFireTvExternalUrl } from "@/components/mg/nativeFireTvBridge";
 import { useAuth } from "@/lib/AuthContext";
 
 const FIRE_TV_RE = /(?:AFT[A-Z0-9]*|Fire TV|AmazonWebAppPlatform|Silk)/i;
@@ -41,24 +43,33 @@ export default function Login() {
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [socialLoading, setSocialLoading] = useState(null);
-  const [availableProviders, setAvailableProviders] = useState({});
-  const [socialStatus, setSocialStatus] = useState("loading");
+  const { availableProviders, socialStatus, retrySocial } = useSocialProviders();
+  const choices = SOCIAL_LOGIN_PROVIDERS.filter(({ id }) => availableProviders[id]);
   const [deviceLogin, setDeviceLogin] = useState(null);
   const [deviceLoginMessage, setDeviceLoginMessage] = useState("");
-  const nativeMediaGodApp = isNativeFireTvPlayerAvailable();
+  const nativeMediaGodApp = isNativeFireTvPlayerAvailable() || needsBrowserApproval();
   const socialStartInProgressRef = useRef(false);
 
+  // Retrying a cancelled browser approval should still return to the code
+  // form. Only the fixed device-login path can be restored across OAuth.
+  const [returnTo] = useState(() => {
+    if (new URLSearchParams(window.location.search).has("social_error")) {
+      try {
+        if (window.sessionStorage.getItem("mg:social-return-path") === "/device-login") return "/device-login";
+      } catch { /* Use the validated URL below. */ }
+    }
+    return safeReturnTo();
+  });
   useEffect(() => {
-    let active = true;
-    base44.auth.getSocialProviders().then(response => {
-      if (!active) return;
-      setAvailableProviders(Object.fromEntries(
-        (response?.providers || []).map(p => [p.id, p.configured === true])
-      ));
-      setSocialStatus("ready");
-    }).catch(() => { if (active) setSocialStatus("unavailable"); });
-    return () => { active = false; };
-  }, []);
+    const resetOnReturn = event => {
+      if (!event.persisted) return;
+      socialStartInProgressRef.current = false;
+      setSocialLoading(null);
+      retrySocial();
+    };
+    window.addEventListener("pageshow", resetOnReturn);
+    return () => window.removeEventListener("pageshow", resetOnReturn);
+  }, [retrySocial]);
   useEffect(() => {
     const socialError = new URLSearchParams(window.location.search).get("social_error");
     if (!socialError) return;
@@ -69,38 +80,21 @@ export default function Login() {
       unavailable: "Social sign-in couldn't be completed. Please try again."
     };
     setError(messages[socialError] || "Social sign-in couldn't be completed.");
-    window.history.replaceState(null, "", window.location.pathname);
-  }, []);
+    const destination = returnTo === "/device-login" ? "?returnTo=%2Fdevice-login" : "";
+    window.history.replaceState(window.history.state, "", window.location.pathname + destination);
+  }, [returnTo]);
   const googleButtonRef = useRef(null);
   const fireTv = isFireTv();
 
-  // Post-login destination (e.g. the MCP OAuth consent page sends users here
-  // with returnTo so the grant flow can resume). Same-origin paths only.
-  const returnTo = safeReturnTo();
-
   useEffect(() => {
-    if (!fireTv) return undefined;
-
-    const focusGoogle = () => {
-      const button = googleButtonRef.current;
-
-      if (!(button instanceof HTMLElement) || button.disabled) {
-        document.getElementById("email")?.focus();
-        return;
-      }
-
-      try {
-        button.focus({ preventScroll: true });
-      } catch {
-        button.focus();
-      }
-    };
-
-    focusGoogle();
-    const timer = window.setTimeout(focusGoogle, 220);
-
-    return () => window.clearTimeout(timer);
-  }, [fireTv]);
+    if (!fireTv || socialStatus === "loading") return;
+    const current = document.activeElement;
+    // Do not steal focus while a viewer is typing or navigating the form.
+    if (current && current !== document.body && current.id !== "email") return;
+    if (current instanceof HTMLInputElement && current.value) return;
+    const target = googleButtonRef.current || document.getElementById("email");
+    target?.focus();
+  }, [fireTv, socialStatus]);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -138,32 +132,61 @@ export default function Login() {
     if (!deviceLogin?.device_token) return undefined;
     let alive = true;
     let checking = false;
+    const expiresAt = Date.now() + (deviceLogin.expires_in || 600) * 1000;
+    const expire = message => {
+      alive = false;
+      setDeviceLogin(null);
+      setDeviceLoginMessage("");
+      setError(message);
+    };
     const poll = async () => {
       if (!alive || checking) return;
+      if (Date.now() >= expiresAt) {
+        expire("This code has expired. Select a sign-in method to get a new one.");
+        return;
+      }
       checking = true;
       try {
         const status = await base44.auth.pollDeviceSocialLogin(deviceLogin.device_token);
-        if (alive && status?.status === "approved") {
+        if (!alive) return;
+        if (status?.status === "approved") {
+          try {
+            base44.auth.completeDeviceSocialLogin(status);
+          } catch (error) {
+            expire(error.message);
+            return;
+          }
+          alive = false;
           window.location.replace(returnTo);
+        } else {
+          setDeviceLoginMessage("Waiting for approval in your browser…");
         }
       } catch (err) {
-        if (alive && [400, 401, 410].includes(err?.status)) {
-          setDeviceLogin(null);
-          setDeviceLoginMessage("");
-          setError("That device code expired. Select Google sign-in again to get a new code.");
+        if (!alive) return;
+        if ([400, 401, 410].includes(err?.status)) {
+          expire("This code has expired. Select a sign-in method to get a new one.");
+        } else {
+          setDeviceLoginMessage("Connection interrupted. Retrying automatically…");
         }
       } finally {
         checking = false;
       }
     };
     const timer = window.setInterval(poll, 3000);
+    window.addEventListener("online", poll);
+    window.addEventListener("focus", poll);
     void poll();
-    return () => { alive = false; window.clearInterval(timer); };
-  }, [deviceLogin?.device_token, returnTo]);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+      window.removeEventListener("online", poll);
+      window.removeEventListener("focus", poll);
+    };
+  }, [deviceLogin, returnTo]);
 
   const handleSocial = async (provider) => {
     // Fire TV D-pad Select sometimes sends both keydown and click.
-    if (socialStartInProgressRef.current) return;
+    if (socialStartInProgressRef.current || deviceLogin) return;
     socialStartInProgressRef.current = true;
     setError("");
     setDeviceLoginMessage("");
@@ -172,21 +195,16 @@ export default function Login() {
       if (!availableProviders[provider]) throw new Error("This sign-in provider is not connected yet.");
       if (nativeMediaGodApp) {
         const device = await base44.auth.startDeviceSocialLogin(provider);
+        if (!device?.device_token || !/^[A-HJ-NP-Z2-9]{8}$/.test(device.user_code || "")) {
+          throw new Error("Media God could not create a device code. Please try again.");
+        }
         setDeviceLogin(device);
         setDeviceLoginMessage("Waiting for approval in your normal browser…");
         setSocialLoading(null);
         socialStartInProgressRef.current = false;
         return;
       }
-      // Keep the browser on the device-approval screen after a Google
-      // round trip, rather than losing the typed pairing code on Home.
-      try {
-        if (returnTo === "/device-login") {
-          window.sessionStorage.setItem("mg:social-return-path", "/device-login");
-        } else {
-          window.sessionStorage.removeItem("mg:social-return-path");
-        }
-      } catch { /* Storage may be disabled; normal login still works. */ }
+      rememberSocialDestination(returnTo);
       base44.auth.loginWithProvider(provider, window.location.origin);
     } catch (err) {
       socialStartInProgressRef.current = false;
@@ -208,11 +226,39 @@ export default function Login() {
     handleSocial("google");
   };
 
+  if (deviceLogin) {
+    return (
+      <AuthLayout icon={LogIn} title="Approve this device" subtitle="Keep this screen open until sign-in finishes.">
+        <div role="status" className="space-y-4 text-center">
+          <p className="text-sm leading-6">On your phone or computer, open
+            {" "}<strong>www.underworldhub.co.uk/device-login</strong> in your browser.
+            Sign in with {SOCIAL_LOGIN_PROVIDERS.find(p => p.id === deviceLogin.provider)?.label || "your account"} and enter this code.</p>
+          <p className="select-all font-mono text-3xl font-bold tracking-[0.20em]" aria-label="Eight-character device code">
+            {deviceLogin.user_code}
+          </p>
+          <p className="text-xs text-muted-foreground">Code expires after 10 minutes. Only approve a device you recognise.</p>
+          {isAndroidMobileRuntime() && typeof window.MediaGodNative?.openExternalUrl === "function" && (
+            <Button type="button" onClick={() => {
+              if (!openNativeFireTvExternalUrl("https://www.underworldhub.co.uk/device-login")) {
+                setDeviceLoginMessage("Open the address above in your browser.");
+              }
+            }}>Open in browser</Button>
+          )}
+          <p className="text-sm">{deviceLoginMessage}</p>
+          <Button type="button" variant="outline" onClick={() => {
+            setDeviceLogin(null);
+            setDeviceLoginMessage("");
+          }}>Cancel</Button>
+        </div>
+      </AuthLayout>
+    );
+  }
+
   return (
     <AuthLayout
       icon={LogIn}
       title="Welcome back"
-      subtitle="Sign in with the email and password you verified on Underworld Hub."
+      subtitle={returnTo === "/device-login" ? "Sign in to approve the code shown on your device." : "Sign in to Media God to sync your watchlist and viewing history."}
       footer={
         <>
           Don’t have a Media God account yet?{" "}
@@ -225,28 +271,9 @@ export default function Login() {
         </>
       }
     >
-      {deviceLogin && (
-        <div role="status" className="mb-5 rounded-lg border border-primary/30 bg-primary/5 p-4 text-center">
-          <p className="mb-2 text-base font-semibold">Complete sign-in in a browser</p>
-          <p className="mb-2 text-xs text-muted-foreground">
-            On your phone or computer, open <strong>www.underworldhub.co.uk/device-login</strong>,
-            sign in with {deviceLogin.provider === "google" ? "Google" : deviceLogin.provider},
-            then approve this device with the code below.
-          </p>
-          <p className="my-3 select-all font-mono text-3xl font-bold tracking-[0.25em]" aria-label="Eight-character device code">
-            {deviceLogin.user_code}
-          </p>
-          <p className="text-xs text-muted-foreground">Code expires after 10 minutes. Keep this screen open.</p>
-          {deviceLoginMessage && <p className="mt-2 text-xs">{deviceLoginMessage}</p>}
-          <div className="mt-3 flex flex-wrap justify-center gap-2">
-            <Button type="button" variant="ghost" onClick={() => { setDeviceLogin(null); setDeviceLoginMessage(""); }}>
-              Cancel
-            </Button>
-          </div>
-        </div>
-      )}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mb-6">
-        {SOCIAL_LOGIN_PROVIDERS.map(({ id, label, Icon }, index) => (
+      {socialStatus === "loading" && <p role="status" className="mb-4 text-sm">Checking sign-in methods…</p>}
+      <div className="grid grid-cols-1 gap-2 mb-4">
+        {choices.map(({ id, label, Icon }, index) => (
           <Button
             key={id}
             ref={index === 0 ? googleButtonRef : undefined}
@@ -257,7 +284,6 @@ export default function Login() {
             autoFocus={fireTv && index === 0}
             disabled={socialLoading !== null || !availableProviders[id]}
             data-mg-fire-tv-auth-primary={index === 0 && availableProviders[id] ? "true" : undefined}
-            title={!availableProviders[id] ? "Social sign-in awaiting provider configuration" : undefined}
           >
             {socialLoading === id ? (
               <Loader2 className="w-4 h-4 mr-2 animate-spin" />
@@ -269,23 +295,16 @@ export default function Login() {
         ))}
       </div>
 
-      {!nativeMediaGodApp && Object.values(availableProviders).some(Boolean) && (
-        <p className="mb-3 text-xs leading-5 text-muted-foreground">
-          Already have a Media God account? Sign in with your existing method
-          first, then use Settings → Connect sign-in methods before using a new
-          Facebook, Microsoft or Apple login. This keeps your saved data in
-          the same account.
+      {!nativeMediaGodApp && choices.length > 1 && (
+        <p className="mb-4 text-sm text-muted-foreground">
+          Use the same sign-in method as before to keep your saved data. You can link another method in Settings.
         </p>
       )}
-      {socialStatus === "ready" && !Object.values(availableProviders).some(Boolean) && (
-        <p role="status" className="mb-4 text-xs text-muted-foreground">
-          Use email sign-in while social sign-in is unavailable.
-        </p>
-      )}
-      {socialStatus === "unavailable" && (
-        <p role="status" className="mb-4 text-xs text-muted-foreground">
-          Social sign-in status is temporarily unavailable.
-        </p>
+      {socialStatus !== "loading" && choices.length === 0 && (
+        <div role="status" className="mb-4 text-sm">
+          <p>Social sign-in is temporarily unavailable. You can use your email below.</p>
+          <Button type="button" variant="outline" className="mt-3 w-full" onClick={retrySocial}>Retry social sign-in</Button>
+        </div>
       )}
       <div className="relative mb-6">
         <div className="absolute inset-0 flex items-center">
@@ -300,7 +319,7 @@ export default function Login() {
         <p role="status" className="mb-4 rounded-lg border border-primary/30 bg-primary/10 p-3 text-sm text-foreground">Password updated. Please sign in using your new password and the email address that received the reset link.</p>
       )}
       {error && (
-        <div className="mb-4 p-3 rounded-lg bg-destructive/10 text-destructive text-sm">
+        <div role="alert" className="mb-4 p-3 rounded-lg bg-destructive/10 text-destructive text-sm">
           {error}
         </div>
       )}

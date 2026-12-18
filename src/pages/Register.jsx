@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { base44 } from "@/api/base44Client";
 import { Button } from "@/components/ui/button";
@@ -10,6 +10,7 @@ import PasswordVisibilityInput from "@/components/mg/PasswordVisibilityInput";
 import { SOCIAL_LOGIN_PROVIDERS } from "@/components/mg/SocialLoginSection";
 import { safeReturnTo } from "@/lib/authReturnTo";
 import { isNativeFireTvPlayerAvailable } from "@/components/mg/nativeFireTvBridge";
+import { useSocialProviders, needsBrowserApproval, rememberSocialDestination } from "@/lib/useSocialProviders";
 import { useAuth } from "@/lib/AuthContext";
 
 export default function Register() {
@@ -23,18 +24,22 @@ export default function Register() {
   const [showVerification, setShowVerification] = useState(false);
   const [registrationReady, setRegistrationReady] = useState(false);
   const [registrationChecked, setRegistrationChecked] = useState(false);
-  const [availableProviders, setAvailableProviders] = useState({});
+  const { availableProviders, socialStatus, retrySocial } = useSocialProviders();
+  const choices = SOCIAL_LOGIN_PROVIDERS.filter(({ id }) => availableProviders[id]);
+  const starting = useRef(false);
   useEffect(() => {
     let active = true;
     base44.auth.getRegistrationConfig()
       .then(config => { if (active) setRegistrationReady(config?.registration_ready === true); })
       .catch(() => { if (active) setRegistrationReady(false); })
       .finally(() => { if (active) setRegistrationChecked(true); });
-    base44.auth.getSocialProviders()
-      .then(config => { if (active) setAvailableProviders(
-        Object.fromEntries((config?.providers || []).map(p => [p.id,p.configured === true]))
-      ); }).catch(() => {});
-    return () => { active = false; };
+    const resetOnReturn = event => {
+      if (!event.persisted) return;
+      starting.current = false;
+      setSocialLoading(null);
+    };
+    window.addEventListener("pageshow", resetOnReturn);
+    return () => { active = false; window.removeEventListener("pageshow", resetOnReturn); };
   }, []);
 
   const handleSubmit = async (e) => {
@@ -69,6 +74,8 @@ export default function Register() {
   };
 
   const handleSocial = (provider) => {
+    if (starting.current) return;
+    starting.current = true;
     setError("");
     setSocialLoading(provider);
 
@@ -76,12 +83,14 @@ export default function Register() {
       if (!availableProviders[provider]) throw new Error("This social provider has not been connected yet.");
       // Native Google/other OAuth cannot run inside Android WebView.
       // The sign-in page provides a browser-approved device pairing flow.
-      if (isNativeFireTvPlayerAvailable()) {
+      if (isNativeFireTvPlayerAvailable() || needsBrowserApproval()) {
         window.location.assign("/login");
         return;
       }
+      rememberSocialDestination(safeReturnTo());
       base44.auth.loginWithProvider(provider, window.location.origin);
     } catch (err) {
+      starting.current = false;
       setSocialLoading(null);
       setError(err?.message || `Could not start ${provider} sign-up`);
     }
@@ -117,15 +126,21 @@ export default function Register() {
         </>
       }
     >
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mb-6">
-        {SOCIAL_LOGIN_PROVIDERS.map(({ id, label, Icon }) => (
+      {socialStatus === "loading" && <p role="status" className="mb-4 text-sm">Checking sign-in methods…</p>}
+      {socialStatus !== "loading" && choices.length === 0 && (
+        <div role="status" className="mb-4 text-sm">
+          <p>Social sign-in is temporarily unavailable.</p>
+          <Button type="button" variant="outline" className="mt-3 w-full" onClick={retrySocial}>Retry social sign-in</Button>
+        </div>
+      )}
+      <div className="grid grid-cols-1 gap-2 mb-6">
+        {choices.map(({ id, label, Icon }) => (
           <Button
             key={id}
             variant="outline"
             className="w-full h-12 text-sm font-medium"
             onClick={() => handleSocial(id)}
             disabled={socialLoading !== null || !availableProviders[id]}
-            title={!availableProviders[id] ? "Social sign-in awaiting provider configuration" : undefined}
           >
             {socialLoading === id ? (
               <Loader2 className="w-4 h-4 mr-2 animate-spin" />

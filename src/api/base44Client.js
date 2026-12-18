@@ -101,6 +101,23 @@ const call = async (endpoint, path, { method="GET", body, token=getIndependentSe
     clearTimeout(timer);
   }
 };
+// Do not redirect to guest Home after a malformed success response or a
+// blocked storage write. A prior valid session must survive a failed attempt.
+const saveSocialSession = result => {
+  if (typeof result?.access_token !== "string" || !result.access_token.trim()) {
+    throw new Error("Media God did not receive a sign-in session. Please sign in again.");
+  }
+  saveIndependentSessionToken(result.access_token);
+  if (getIndependentSessionToken() !== result.access_token) {
+    throw new Error("Allow site storage for Media God, then sign in again.");
+  }
+};
+
+// Apple returns a form POST to the custom identity host. Start there too so
+// the host-only browser cookie stays bound to the same host on callback.
+const socialStartOrigin = provider => provider === "apple"
+  ? "https://auth.underworldhub.co.uk" : IDENTITY_API;
+
 const auth = {
   // Legacy-account linking and recovery need the independent session helpers.
   // Keep the verified Railway session separate from Base44 provider tokens.
@@ -121,10 +138,11 @@ const auth = {
     const result=await call(IDENTITY_API,"/auth/device/status",{
       method:"POST",body:{device_token:deviceToken},token:"",timeoutMs:12000
     });
-    if(result.status==="approved" && result.access_token){
-      saveIndependentSessionToken(result.access_token);
-    }
     return result;
+  },
+  completeDeviceSocialLogin(result) {
+    if (result?.status !== "approved") throw new Error("Waiting for device approval.");
+    saveSocialSession(result);
   },
   async verifyDeviceSocialLogin(userCode) {
     return call(IDENTITY_API,"/auth/device/verify",{
@@ -149,14 +167,15 @@ const auth = {
       throw new Error("Untrusted social connection destination");
     }
     if(typeof window==="undefined") throw new Error("Browser required");
-    window.location.assign(redirect.toString());
+    const start = new URL(redirect.pathname + redirect.search, socialStartOrigin(provider));
+    window.location.assign(start.toString());
   },
   loginWithProvider(provider,returnTo) {
     if(!["google","facebook","microsoft","apple"].includes(provider)) {
       throw new Error("Unsupported social login provider");
     }
     if(typeof window==="undefined") throw new Error("Social login requires a browser");
-    const start=new URL("/auth/oauth/"+provider+"/start",IDENTITY_API);
+    const start=new URL("/auth/oauth/"+provider+"/start",socialStartOrigin(provider));
     // The backend allows only the independently hosted app's fixed origins.
     start.searchParams.set("return_to",returnTo || window.location.origin);
     window.location.assign(start.toString());
@@ -168,7 +187,7 @@ const auth = {
     const result=await call(IDENTITY_API,"/auth/oauth/exchange",{
       method:"POST",body:{ticket},token:"",timeoutMs:12000
     });
-    saveIndependentSessionToken(result.access_token);
+    saveSocialSession(result);
     return result;
   },
   async loginViaEmailPassword(email,password) {

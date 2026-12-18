@@ -12,6 +12,7 @@ import {
   Globe2,
   Heart,
   Home as HomeIcon,
+  LogIn,
   LogOut,
   LifeBuoy,
   Mic,
@@ -27,7 +28,7 @@ import {
   Users,
 } from "lucide-react";
 
-import { base44 } from "@/api/base44Client";
+import { useAuth } from "@/lib/AuthContext";
 import {
   exitNativeFireTvApp,
   nativeFireTvExitAvailable,
@@ -195,6 +196,9 @@ export default function Navbar({
   const [navigationBlocked, setNavigationBlocked] =
     useState(navigationShouldHide);
 
+  const { isAuthenticated, logout, navigateToLogin } = useAuth();
+  const accountLabel = isAuthenticated ? "Sign out" : "Sign in";
+  const AccountIcon = isAuthenticated ? LogOut : LogIn;
   const canExitApp = nativeFireTvExitAvailable();
 
   useEffect(() => {
@@ -404,15 +408,16 @@ export default function Navbar({
 
             <button
               type="button"
-              onClick={() => base44.auth.logout()}
-              title="Sign out"
-              data-mg-focus-key="nav:logout"
+              onClick={isAuthenticated ? () => logout(true) : navigateToLogin}
+              title={accountLabel}
+              aria-label={accountLabel}
+              data-mg-focus-key={isAuthenticated ? "nav:logout" : "nav:login"}
               className="flex min-h-11 items-center justify-center gap-3 rounded-md px-2 py-2 text-sm font-medium text-white/70 hover:bg-white/5 hover:text-white focus:bg-white/5 focus:text-white md:justify-start md:px-3"
             >
-              <LogOut className="h-5 w-5 shrink-0" />
+              <AccountIcon className={cn("h-5 w-5 shrink-0", !isAuthenticated && "text-mg-green")} />
 
               <span className="hidden md:block">
-                Sign out
+                {accountLabel}
               </span>
             </button>
           </div>
