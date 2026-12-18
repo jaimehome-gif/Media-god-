@@ -138,6 +138,7 @@ const focusPrimary = () => {
 export default function FireTvAuthNavigation() {
   useEffect(() => {
     let lastMoveAt = 0;
+    let lastDirection = null;
 
     const initialFocus = () => {
       if (!isFireTv()) return;
@@ -187,7 +188,7 @@ export default function FireTvAuthNavigation() {
 
         event.preventDefault();
         event.stopImmediatePropagation();
-        current.click();
+        if (!event.repeat) current.click();
         return;
       }
 
@@ -200,15 +201,22 @@ export default function FireTvAuthNavigation() {
         return;
       }
 
+      const now = Date.now();
+      // Keep every new tap, even when the user changes direction quickly.
+      if (event.repeat && lastDirection === direction && now - lastMoveAt < 120) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        return;
+      }
+
       const items = authFocusables();
       if (!items.length) return;
 
       event.preventDefault();
       event.stopImmediatePropagation();
 
-      const now = Date.now();
-      if (event.repeat || now - lastMoveAt < 120) return;
       lastMoveAt = now;
+      lastDirection = direction;
 
       let index = current ? items.indexOf(current) : -1;
 

@@ -114,7 +114,7 @@ const firstMainFocusable = () => {
   }
 
   return (
-    filterVisible(main.querySelectorAll(MAIN_FOCUSABLE))[0] ||
+    Array.from(main.querySelectorAll(MAIN_FOCUSABLE)).find(item => visible(item)) ||
     null
   );
 };
@@ -234,28 +234,47 @@ const heroButtons = () =>
 
 const heroTarget = () => heroButtons()[0] || null;
 
+// Read each position once. Only inspect styles and buttons for the nearest
+// candidate(s). The sorted list is local to this key press, so a late poster
+// load or a disabled card takes effect on the very next move.
 const nearestCardByX = (targetRow, x) => {
-  const cards = cardsInRow(targetRow);
+  const cards = Array.from(
+    targetRow.querySelectorAll(".mg-fire-tv-card, .mg-fire-tv-resume-card"),
+    (card, index) => {
+      const rect = card.getBoundingClientRect();
+      return { card, index, distance: Math.abs(rect.left + rect.width / 2 - x) };
+    }
+  ).sort((a, b) => a.distance - b.distance || a.index - b.index);
 
-  if (!cards.length) {
+  for (const { card } of cards) {
+    if (!visible(card)) continue;
+    const target = cardTarget(card);
+    if (target) return target;
+  }
+  return null;
+};
+
+// Home media cards have one snap wrapper. Continue Watching and episode
+// cards are direct children. Inspect only adjacent slots, never a cached
+// card list that can become stale when a row is refreshed.
+const horizontalTarget = (card, row, direction) => {
+  const selector = ".mg-fire-tv-card, .mg-fire-tv-resume-card";
+  const slot = card.parentElement === row ? card : card.parentElement;
+  if (slot?.parentElement === row && (slot === card || slot.classList.contains("snap-start"))) {
+    const prop = direction === "left" ? "previousElementSibling" : "nextElementSibling";
+    for (let item = slot[prop]; item; item = item[prop]) {
+      const candidate = item.matches(selector) ? item : item.querySelector(selector);
+      if (!visible(candidate)) continue;
+      const target = cardTarget(candidate);
+      if (target) return target;
+    }
     return null;
   }
 
-  let best = cards[0];
-  let distance = Infinity;
-
-  for (const card of cards) {
-    const rect = card.getBoundingClientRect();
-    const centre = rect.left + rect.width / 2;
-    const nextDistance = Math.abs(centre - x);
-
-    if (nextDistance < distance) {
-      best = card;
-      distance = nextDistance;
-    }
-  }
-
-  return cardTarget(best);
+  // Keep the original document-order navigation for nested/custom rows.
+  const cards = cardsInRow(row);
+  const index = cards.indexOf(card);
+  return index < 0 ? null : cardTarget(cards[index + (direction === "left" ? -1 : 1)]);
 };
 
 const firstUsefulCard = () => {
@@ -272,7 +291,13 @@ const firstUsefulCard = () => {
     return null;
   }
 
-  return cardTarget(cardsInRow(row)[0]);
+  const cards = row.querySelectorAll(".mg-fire-tv-card, .mg-fire-tv-resume-card");
+  for (let index = 0; index < cards.length; index += 1) {
+    if (!visible(cards[index])) continue;
+    const target = cardTarget(cards[index]);
+    if (target) return target;
+  }
+  return null;
 };
 
 const liveTvCardFor = (element) =>
@@ -578,27 +603,11 @@ const moveCard = (current, direction) => {
     return false;
   }
 
-  const rowCards = cardsInRow(row);
-  const cardIndex = rowCards.indexOf(card);
-
-  if (cardIndex < 0) {
-    return false;
-  }
-
-  if (direction === "left") {
-    if (cardIndex === 0) {
-      return focusNow(activeSidebarButton());
-    }
-
-    return focusNow(cardTarget(rowCards[cardIndex - 1]));
-  }
-
-  if (direction === "right") {
-    if (cardIndex < rowCards.length - 1) {
-      return focusNow(cardTarget(rowCards[cardIndex + 1]));
-    }
-
-    return true;
+  if (!visible(card)) return false;
+  if (direction === "left" || direction === "right") {
+    const next = horizontalTarget(card, row, direction);
+    if (next) return focusNow(next);
+    return direction === "left" ? focusNow(activeSidebarButton()) : true;
   }
 
   const allRows = rows();
@@ -607,8 +616,8 @@ const moveCard = (current, direction) => {
   const x = rect.left + rect.width / 2;
 
   if (direction === "up") {
-    if (rowIndex > 0) {
-      return focusNow(nearestCardByX(allRows[rowIndex - 1], x));
+    for (let i = rowIndex - 1; i >= 0; i -= 1) {
+      if (focusNow(nearestCardByX(allRows[i], x))) return true;
     }
 
     return focusNow(heroTarget() || activeSidebarButton());
@@ -707,6 +716,7 @@ export const installFireTvStableMode = () => {
   installViewportGuard();
 
   let lastMoveAt = 0;
+  let lastDirection = null;
 
   window.addEventListener(
     "keydown",
@@ -793,11 +803,14 @@ export const installFireTvStableMode = () => {
        * Restrict the spacing limit to actual held-key repeats. Preserve the
        * older 115ms cadence for Live TV cards, whose navigation is unchanged.
        */
-      if (shouldIgnoreStableTvMove(event, now, lastMoveAt, Boolean(liveTvCardFor(current)))) {
+      const liveCard = Boolean(liveTvCardFor(current));
+      if ((liveCard || lastDirection === direction) &&
+          shouldIgnoreStableTvMove(event, now, lastMoveAt, liveCard)) {
         return;
       }
 
       lastMoveAt = now;
+      lastDirection = direction;
 
       if (moveSidebar(current, direction)) {
         return;

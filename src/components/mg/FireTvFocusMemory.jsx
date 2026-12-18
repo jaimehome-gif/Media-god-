@@ -621,25 +621,19 @@ const resolveSnapshot =
       return snapshot.element;
     }
 
-    const items =
-      focusables(
-        scope
-      );
-
+    // A remounted poster normally has the same focus key. Read its
+    // attributes before measuring anything else on a long catalogue page.
     if (snapshot.focusKey) {
-      const byFocusKey =
-        items.find(
-          (item) =>
-            normaliseText(
-              item.getAttribute("data-mg-focus-key") ||
-                item.getAttribute("data-mg-live-tv-key")
-            ) === snapshot.focusKey
-        );
-
-      if (byFocusKey) {
-        return byFocusKey;
+      const keyed = scope.querySelectorAll("[data-mg-focus-key], [data-mg-live-tv-key]");
+      for (let index = 0; index < keyed.length; index += 1) {
+        const item = keyed[index];
+        if (normaliseText(item.getAttribute("data-mg-focus-key") ||
+              item.getAttribute("data-mg-live-tv-key")) === snapshot.focusKey &&
+            item.matches(FOCUSABLE) && visible(item, scope)) return item;
       }
     }
+
+    const items = focusables(scope);
 
     if (
       snapshot.ariaLabel
@@ -797,13 +791,9 @@ const restoreSnapshot =
       snapshot.scroll
     );
 
-    window.setTimeout(
-      () =>
-        restoreScroll(
-          snapshot.scroll
-        ),
-      40
-    );
+    window.setTimeout(() => {
+      if (document.activeElement === target) restoreScroll(snapshot.scroll);
+    }, 40);
 
     return true;
   };
@@ -855,12 +845,7 @@ export default function FireTvFocusMemory() {
         forcedScope =
           null
       ) => {
-        if (
-          !(
-            element instanceof
-            HTMLElement
-          )
-        ) {
+        if (!(element instanceof HTMLElement) || element === document.body) {
           return;
         }
 
@@ -909,6 +894,7 @@ export default function FireTvFocusMemory() {
         );
       };
 
+    let restoreTimer = null;
     const inspectScopeChange =
       () => {
         // Coalesce scope checks instead of restarting the delay on every
@@ -927,56 +913,30 @@ export default function FireTvFocusMemory() {
               const active =
                 document.activeElement;
 
-              if (
-                active instanceof
-                  HTMLElement &&
-                previous instanceof
-                  HTMLElement &&
-                previous.contains(
-                  active
-                ) &&
-                visible(
-                  active,
-                  previous
-                )
-              ) {
-                remember(
-                  active,
-                  previous
-                );
-              }
+              const next = navigationScope();
+              const validFocus = active instanceof HTMLElement &&
+                active !== document.body && next.contains(active) && visible(active, next);
 
-              const next =
-                navigationScope();
-
-              if (
-                next ===
-                previous
-              ) {
+              // Body contains both the catalogue and the newly opened
+              // overlay. Remembering the overlay button under body would
+              // overwrite the poster that Back should return to.
+              if (next === previous) {
+                if (validFocus) remember(active, next);
                 return;
               }
 
-              state.currentScope =
-                next;
-
-              // A restored/new page may have already focused its intended
-              // control. Never force focus back to an old saved position.
-              if (
-                active instanceof HTMLElement &&
-                active !== document.body &&
-                next.contains(active) &&
-                visible(active, next)
-              ) {
-                return;
+              state.currentScope = next;
+              if (restoreTimer !== null) {
+                window.clearTimeout(restoreTimer);
+                restoreTimer = null;
               }
-
-              // Dialogs are remounted frequently. Drop snapshots for removed
-              // DOM scopes so old modal trees do not accumulate in memory.
               for (const savedScope of state.snapshots.keys()) {
                 if (savedScope !== document.body && !savedScope.isConnected) {
                   state.snapshots.delete(savedScope);
                 }
               }
+
+              if (validFocus) return;
 
               const saved =
                 state.snapshots.get(
@@ -987,22 +947,16 @@ export default function FireTvFocusMemory() {
                 return;
               }
 
-              window.setTimeout(
-                () => {
-                  if (
-                    navigationScope() !==
-                    next
-                  ) {
-                    return;
-                  }
-
-                  restoreSnapshot(
-                    saved,
-                    next
-                  );
-                },
-                120
-              );
+              restoreTimer = window.setTimeout(() => {
+                restoreTimer = null;
+                if (navigationScope() !== next) return;
+                const current = document.activeElement;
+                // A key press or async page load may have restored focus
+                // during the delay. Never steal it back from that control.
+                if (current instanceof HTMLElement && current !== document.body &&
+                    next.contains(current) && visible(current, next)) return;
+                restoreSnapshot(saved, next);
+              }, 120);
             },
             45
           );
@@ -1118,6 +1072,8 @@ export default function FireTvFocusMemory() {
         );
       }
 
+      if (restoreTimer !== null) window.clearTimeout(restoreTimer);
+      state.timer = null;
       state.snapshots.clear();
       state.currentScope =
         null;
