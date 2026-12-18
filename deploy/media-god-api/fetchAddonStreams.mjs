@@ -36,7 +36,66 @@ const BUILTIN_PUBLIC_PLAYBACK_ADDONS = [
     builtIn: true,
     mediaTypes: ["tv"],
   },
+  // These public indexes only accept exact IMDb IDs. Keep the existing
+  // personal and built-in sources first, and never send title aliases.
+  {
+    name: "TorrentsDB",
+    url: "https://torrentsdb.com/manifest.json",
+    installed: true, active: true, builtIn: true,
+    mediaTypes: ["movie", "tv"], imdbIndex: true,
+  },
+  {
+    name: "Public Domain Movies",
+    url: "https://caching.stremio.net/publicdomainmovies.now.sh/manifest.json",
+    installed: true, active: true, builtIn: true,
+    mediaTypes: ["movie"], imdbIndex: true,
+  },
 ];
+
+// Object identity prevents account-defined metadata from enabling this path.
+const isPublicIndex = addon => addon?.imdbIndex === true &&
+  BUILTIN_PUBLIC_PLAYBACK_ADDONS.includes(addon);
+
+function acceptsIndexRequest(body) {
+  if (clean(body.action).toLowerCase() === "health") return true;
+  if (!/^tt[0-9]{5,12}$/.test(clean(body.imdb_id || body.imdbId))) return false;
+  if (body.media_type && body.mediaType && body.media_type !== body.mediaType) return false;
+  const kind = body.media_type || body.mediaType || "movie";
+  if (kind === "movie") return true;
+  return kind === "tv" && /^\d{1,4}$/.test(String(body.season)) &&
+    /^\d{1,5}$/.test(String(body.episode)) && Number(body.episode) > 0;
+}
+
+// Only index records are expected here. Do not promote a provider's sign-up
+// URL, error clip or text claiming a debrid cache hit into a direct stream.
+function publicIndexRows(rows, streamId) {
+  const [, season, episode] = streamId.split(":");
+  const accepted = [];
+  for (const row of rows) {
+    if (!/^[a-f0-9]{40}$/i.test(clean(row?.infoHash)) ||
+        isAddonControlStream(row) || hasRequiredRequestHeaders(row) ||
+        addonDebridCacheSignal(row).cached ||
+        row?.url || row?.externalUrl || row?.ytId) continue;
+    const file = row.fileIdx ?? row.file_idx;
+    if (file != null && (!Number.isSafeInteger(file) || file < 0)) continue;
+    const filename = clean(row.behaviorHints?.filename).slice(0, 300);
+    if (episode) {
+      const text = filename || clean(row.title);
+      const match = /(?:^|[^a-z0-9])(?:s(\d{1,4})[ ._-]*e(\d{1,5})|(\d{1,4})x(\d{1,5}))(?!\d)/i.exec(text);
+      if (match && (Number(match[1] || match[3]) !== Number(season) ||
+          Number(match[2] || match[4]) !== Number(episode))) continue;
+    }
+    const name = clean(row.name).slice(0, 100);
+    const title = [name.split("\n").pop(), clean(row.title)].filter(Boolean).join(" • ").slice(0, 600);
+    accepted.push({
+      name, title, infoHash: clean(row.infoHash).toLowerCase(), fileIdx: file,
+      description: title,
+      behaviorHints: filename ? { filename } : undefined,
+    });
+    if (accepted.length >= 64) break;
+  }
+  return accepted;
+}
 
 const addonUrlKey = (addon) =>
   clean(addon?.url)
@@ -50,7 +109,9 @@ const withBuiltinPlaybackAddons = (items) => {
   return [
     ...configured,
     ...BUILTIN_PUBLIC_PLAYBACK_ADDONS.filter(
-      (addon) => !seenUrls.has(addonUrlKey(addon))
+      (addon) => !seenUrls.has(addonUrlKey(addon)) &&
+        (!isPublicIndex(addon) || !configured.some(item =>
+          clean(item.name).toLowerCase() === addon.name.toLowerCase()))
     ),
   ];
 };
@@ -2132,6 +2193,8 @@ const lookupAddon = async ({
     }
   }
 
+  if (isPublicIndex(addon)) rawStreams = publicIndexRows(rawStreams, streamId);
+
   let unsupportedHeaders =
     0;
 
@@ -2363,6 +2426,7 @@ export default async function (req) {
           addon?.installed !== false &&
           addon?.active !== false &&
           addon?.url &&
+          (!isPublicIndex(addon) || acceptsIndexRequest(body)) &&
           (!Array.isArray(addon?.mediaTypes) || addon.mediaTypes.includes(
             body.media_type === "tv" || body.mediaType === "tv" ? "tv" : "movie"
           ))
@@ -2877,28 +2941,39 @@ export default async function (req) {
               addon,
               type,
               streamId,
-              alternateStreamIds,
+              alternateStreamIds: isPublicIndex(addon) ? [] : alternateStreamIds,
               mediaType,
               skipManifest:
-                fastMode,
+                fastMode || isPublicIndex(addon),
               manifestTimeoutMs:
                 fastMode ? 900 : 3000,
               streamTimeoutMs:
-                fastMode ? 1800 : 5000,
+                isPublicIndex(addon) ? (fastMode ? 1600 : 3200) : (fastMode ? 1800 : 5000),
             })
         )
       );
 
-    const streams =
-      dedupe(
-        settled.flatMap(
-          (result) =>
-            result.status ===
-            "fulfilled"
-              ? result.value.streams
-              : []
-        )
-      );
+    const collected = settled.flatMap((result) =>
+      result.status === "fulfilled" ? result.value.streams : []);
+    let streams = dedupe(collected);
+
+    // Preserve the existing catalogue when extra data could overflow the
+    // authenticated API's 2,000,000-character reply limit.
+    if (selectedAddons.some(isPublicIndex) && JSON.stringify(streams).length > 1_900_000) {
+      const primary = settled.flatMap((result, index) =>
+        !isPublicIndex(selectedAddons[index]) && result.status === "fulfilled"
+          ? result.value.streams : []);
+      streams = dedupe(primary);
+      for (const [index, addon] of selectedAddons.entries()) {
+        if (isPublicIndex(addon) && settled[index].status === "fulfilled") {
+          const diagnostic = settled[index].value.diagnostic;
+          if (diagnostic.playable_count) Object.assign(diagnostic, {
+            status: "size_limit", playable_count: 0,
+            message: "Extra results omitted to keep the source list within the device limit.",
+          });
+        }
+      }
+    }
 
     const diagnostics =
       settled.map(
