@@ -1,12 +1,12 @@
-name: Verify and package Fire TV shortcut 1.4.130
+name: Verify and package Fire TV pause recovery 1.4.131
 on:
   push:
-    branches: [release/firetv-shortcut-1.4.130]
+    branches: [release/firetv-pause-wake-1.4.131]
     paths: [".github/workflows/firetv-shortcut.yml", "firetv-android/**", "public/firetv-update.json"]
 permissions:
   contents: read
 concurrency:
-  group: firetv-shortcut-130
+  group: firetv-pause-wake-131
   cancel-in-progress: false
 jobs:
   regression:
@@ -137,8 +137,8 @@ jobs:
       - name: Download and verify prior signed Fire TV APK
         run: |
           set -euo pipefail
-          curl --retry 3 -fsSL "https://github.com/$GITHUB_REPOSITORY/releases/download/apk-bf936833ebde6af7d25b5c458811bdddfa22c7cb/Media-God-Fire-TV.apk" -o prior.apk
-          echo '509e3d2ca4b90c24e13b6c7acd6f2ac217e6a1b6eb8bc7e3ee00f77cb71eed38  prior.apk' | sha256sum -c
+          curl --retry 3 -fsSL "https://github.com/$GITHUB_REPOSITORY/releases/download/firetv-1.4.130/Media-God-Fire-TV.apk" -o prior.apk
+          echo '87ccff13425aeb8c5c6db089f8af0d24348a97ec5534281051cb43692508a597  prior.apk' | sha256sum -c
           sha256sum -c SHA256SUMS.txt
       - name: Enable KVM
         run: |
@@ -158,14 +158,22 @@ jobs:
             adb uninstall com.mediagod.firetv || true
             adb install prior.apk
             adb install -r Media-God-Fire-TV.apk
-            adb shell dumpsys package com.mediagod.firetv | grep -F 'versionName=1.4.130'
+            adb shell dumpsys package com.mediagod.firetv | grep -F 'versionName=1.4.131'
             adb shell am start -W -n com.mediagod.firetv/.MainActivity
             sleep 5
             adb shell pidof com.mediagod.firetv
+      - name: Keep emulator results for review
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: screensaver-test-results
+          path: firetv-android/app/build/outputs/androidTest-results/connected/**/*.xml
+          if-no-files-found: warn
+          retention-days: 7
   shortcut:
     name: Publish separate versioned download
     needs: [regression, device]
-    if: github.repository == 'jaimehome-gif/Media-god-' && github.ref == 'refs/heads/release/firetv-shortcut-1.4.130'
+    if: github.repository == 'jaimehome-gif/Media-god-' && github.ref == 'refs/heads/release/firetv-pause-wake-1.4.131'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -179,7 +187,7 @@ jobs:
         run: |
           set -euo pipefail
           sha256sum -c SHA256SUMS.txt
-          tag=firetv-1.4.130
-          gh release create "$tag" Media-God-Fire-TV.apk SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false --title 'Media God Fire TV 1.4.130' --notes 'Separate signed Fire TV download for Downloader. Tested upgrade from 1.4.129 on Android emulator. Physical Fire Stick verification pending. The existing automatic update channels are unchanged.'
+          tag=firetv-1.4.131
+          gh release create "$tag" Media-God-Fire-TV.apk SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false --title 'Media God Fire TV 1.4.131' --notes 'Fire TV screensaver repair for paused films and episodes. Android emulator tests cover video restoration, playback position and an upgrade from 1.4.130. Physical Fire Stick verification pending. The existing automatic update channels are unchanged.'
           curl --retry 4 --retry-all-errors -fsSL "https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/Media-God-Fire-TV.apk" -o public.apk
           cmp Media-God-Fire-TV.apk public.apk

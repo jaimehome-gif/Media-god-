@@ -61,6 +61,7 @@ class PlayerActivity : Activity() {
         const val EXTRA_SELECTED_SOURCE_INDEX = "mg_selected_source_index"
 
         private const val REQUEST_COMPATIBILITY_PLAYER = 8402
+        private const val STATE_PLAY_WHEN_READY = "mg_vod_play_when_ready"
         private const val CONTROLLER_HIDE_DELAY_MS = 2500L
         private const val VOD_FIRST_FRAME_TIMEOUT_MS = 25_000L
         private const val LIVE_STARTUP_TIMEOUT_MS = 15000L
@@ -687,6 +688,10 @@ class PlayerActivity : Activity() {
         creditsStartMs = payloadMarkerMs("creditsStart")
         initialPositionMs = max(0L, payload.optLong("startPositionMs", 0L))
         restorePositionMs = initialPositionMs
+        if (!live && savedInstanceState != null) {
+            restorePositionMs = savedInstanceState.getLong(EXTRA_POSITION_MS, initialPositionMs).coerceAtLeast(0L)
+            shouldPlayWhenReady = savedInstanceState.getBoolean(STATE_PLAY_WHEN_READY, true)
+        }
 
         nativeSources = readNativeSources()
         if (nativeSources.isNotEmpty()) {
@@ -817,9 +822,13 @@ class PlayerActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        if (resultSent || isFinishing || compatibilityPlayerOpen || !::playerView.isInitialized) return
+        // A Fire OS screensaver can pause the activity without stopping it.
+        // In that case onStart never runs again to replace the released player.
+        if (!live && player == null) initialisePlayer()
         enterImmersiveMode()
         playerView.requestFocus()
-        hideControllerNow()
+        restoreControllerVisibility()
 
         if (live && player != null) {
             if (livePlaybackStarted) {
@@ -835,15 +844,26 @@ class PlayerActivity : Activity() {
     }
 
     override fun onPause() {
-        clearLiveWatchdogs()
+        releasePlayer()
+        super.onPause()
+    }
+
+    private fun rememberPlaybackState() {
         player?.let {
             restorePositionMs = max(0L, it.currentPosition)
             // The English startup gate pauses the decoder, not the viewer's
             // Play intent. Preserve that intent across a background/resume.
             if (!strictEnglishStartupPending) shouldPlayWhenReady = it.playWhenReady
         }
-        releasePlayer()
-        super.onPause()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        if (!live && !resultSent && !compatibilityPlayerOpen) {
+            rememberPlaybackState()
+            outState.putLong(EXTRA_POSITION_MS, restorePositionMs)
+            outState.putBoolean(STATE_PLAY_WHEN_READY, shouldPlayWhenReady)
+        }
     }
 
     override fun onStop() {
@@ -873,6 +893,14 @@ class PlayerActivity : Activity() {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) {
             enterImmersiveMode()
+            restoreControllerVisibility()
+        }
+    }
+
+    private fun restoreControllerVisibility() {
+        if (!live && !shouldPlayWhenReady && player?.playWhenReady == false) {
+            showControllerTemporarily()
+        } else {
             hideControllerNow()
         }
     }
@@ -2225,12 +2253,13 @@ class PlayerActivity : Activity() {
         exoPlayer.playWhenReady =
             shouldPlayWhenReady && !holdForEnglishStartup
 
-        exoPlayer.setMediaItem(mediaItem)
-        exoPlayer.prepare()
-
-        if (!live && restorePositionMs > 0L) {
-            exoPlayer.seekTo(restorePositionMs)
+        // The first frame rendered while paused must already be at the bookmark.
+        if (live) {
+            exoPlayer.setMediaItem(mediaItem)
+        } else {
+            exoPlayer.setMediaItem(mediaItem, restorePositionMs)
         }
+        exoPlayer.prepare()
 
         if (!live && shouldPlayWhenReady && ::playerView.isInitialized) {
             playerView.removeCallbacks(firstFrameWatchdogRunnable)
@@ -2686,8 +2715,7 @@ class PlayerActivity : Activity() {
 
         val activePlayer = player ?: return
 
-        restorePositionMs = max(0L, activePlayer.currentPosition)
-        shouldPlayWhenReady = activePlayer.playWhenReady
+        rememberPlaybackState()
 
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 

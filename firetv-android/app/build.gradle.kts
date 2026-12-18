@@ -12,8 +12,8 @@ android {
         applicationId = "com.mediagod.firetv"
         minSdk = 21
         targetSdk = 35
-        versionCode = 135
-        versionName = "1.4.130"
+        versionCode = 136
+        versionName = "1.4.131"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 

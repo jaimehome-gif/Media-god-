@@ -76,6 +76,9 @@ class CompatibilityPlayerActivity : Activity() {
     private var pendingStartPositionMs = 0L
     private var resultSent = false
     private var resumeAfterPause = false
+    private var viewerPaused = false
+    private var vodSurface: VodVideoSurface? = null
+    private var foreground = false
     private var selectedSourceIndex = -1
 
     private var audioOutputMode = "auto"
@@ -494,6 +497,10 @@ class CompatibilityPlayerActivity : Activity() {
         nextEpisodeCountdownCancelled = payload.optBoolean("autoNextCancelled", false)
         streamUrl = payload.optString("url").trim()
         startPositionMs = max(0L, payload.optLong("startPositionMs", 0L))
+        if (!payload.optBoolean("live", false) && savedInstanceState != null) {
+            startPositionMs = savedInstanceState.getLong(PlayerActivity.EXTRA_POSITION_MS, startPositionMs).coerceAtLeast(0L)
+            viewerPaused = savedInstanceState.getBoolean("mg_vod_paused", false)
+        }
         pendingStartPositionMs = startPositionMs
         selectedSourceIndex = payload.optInt("activeSourceIndex", -1)
         // Media3 audio without a video frame requires video decoder rescue,
@@ -533,24 +540,68 @@ class CompatibilityPlayerActivity : Activity() {
     override fun onResume() {
         super.onResume()
         enterImmersiveMode()
-        if (resumeAfterPause && !resultSent) {
+        foreground = true
+        vodSurface?.resume()
+        if (payload.optBoolean("live", false) && resumeAfterPause && !resultSent) {
             resumeAfterPause = false
             vlcPlayer?.play()
         }
     }
 
     override fun onPause() {
+        foreground = false
+        vodSurface?.pause()
         val activePlayer = vlcPlayer
-        resumeAfterPause = activePlayer?.isPlaying == true
-        if (resumeAfterPause) activePlayer?.pause()
+        val playing = activePlayer?.isPlaying == true
+        resumeAfterPause = !viewerPaused && (playing || (vodSurface != null && resumeAfterPause))
+        if (playing && !viewerPaused) activePlayer?.pause()
         nextEpisodeCountdownStartedAtMs = -1L
-        startPositionMs = max(0L, activePlayer?.time ?: startPositionMs)
+        startPositionMs = if (vodSurface != null) currentBookmark()
+            else max(0L, activePlayer?.time ?: startPositionMs)
         super.onPause()
+    }
+
+    private fun currentBookmark(): Long =
+        pendingStartPositionMs.takeIf { it > 0L }
+            ?: vlcPlayer?.time?.takeIf { it >= 0L } ?: startPositionMs
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        if (!resultSent && !payload.optBoolean("live", false)) {
+            outState.putLong(PlayerActivity.EXTRA_POSITION_MS, currentBookmark())
+            outState.putBoolean("mg_vod_paused", viewerPaused)
+        }
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) enterImmersiveMode()
+        vodSurface?.focusChanged(hasFocus)
+    }
+
+    private fun restoreVideo(player: MediaPlayer, replaced: Boolean) {
+        if (resultSent || vlcPlayer !== player || !foreground || isFinishing) return
+        // A replacement can have exactly the same dimensions as its predecessor.
+        lastVoutWidth = 0
+        lastVoutHeight = 0
+        syncVideoSurfacePixels(player)
+        if (viewerPaused) {
+            // Request a frame from the held position without playing any audio.
+            if (replaced && player.isSeekable && !userSeeking) {
+                player.setTime(currentBookmark(), false)
+            }
+            showPausedControls()
+        } else if (resumeAfterPause) {
+            resumeAfterPause = false
+            if (!compatibilityPlaybackStarted) armStartupTimeout()
+            if (!player.isPlaying) player.play()
+        }
+    }
+
+    private fun showPausedControls() {
+        updatePlayPauseLabel()
+        showControlsTemporarily()
+        showStatus("Paused · Press Play to resume")
     }
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
@@ -580,8 +631,8 @@ class CompatibilityPlayerActivity : Activity() {
                 KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_HEADSETHOOK -> { togglePlayback(); return true }
                 KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_MEDIA_REWIND -> { seekBy(-10_000L); return true }
                 KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> { seekBy(10_000L); return true }
-                KeyEvent.KEYCODE_MEDIA_PLAY -> { vlcPlayer?.play(); updatePlayPauseLabel(); showControlsTemporarily(); return true }
-                KeyEvent.KEYCODE_MEDIA_PAUSE, KeyEvent.KEYCODE_MEDIA_STOP -> { vlcPlayer?.pause(); updatePlayPauseLabel(); showControlsTemporarily(); return true }
+                KeyEvent.KEYCODE_MEDIA_PLAY -> { setViewerPlayback(true); return true }
+                KeyEvent.KEYCODE_MEDIA_PAUSE, KeyEvent.KEYCODE_MEDIA_STOP -> { setViewerPlayback(false); return true }
                 KeyEvent.KEYCODE_MENU -> { showPlaybackInfo(); return true }
             }
         }
@@ -645,6 +696,7 @@ class CompatibilityPlayerActivity : Activity() {
             addOnLayoutChangeListener { _, left, top, right, bottom, _, _, _, _ ->
                 if (right - left > 1 && bottom - top > 1) {
                     vlcPlayer?.let { syncVideoSurfacePixels(it) }
+                    vodSurface?.schedule()
                 }
             }
         }
@@ -1062,6 +1114,14 @@ class CompatibilityPlayerActivity : Activity() {
         }
 
     private fun startCompatibilityPlayback() {
+        if (resultSent || isFinishing || isDestroyed || vlcPlayer != null) return
+        // If Fire OS reclaimed the entire process while paused, wait for the
+        // remote instead of starting the decoder (and audio) behind the viewer.
+        if (viewerPaused) {
+            showPausedControls()
+            root.removeCallbacks(hideStatusRunnable)
+            return
+        }
         try {
             val options = arrayListOf(
                 "--network-caching=1800",
@@ -1081,7 +1141,14 @@ class CompatibilityPlayerActivity : Activity() {
             val player = MediaPlayer(engine)
             vlcPlayer = player
             configureAudioOutput(player)
-            player.attachViews(videoLayout, null, true, false)
+            if (payload.optBoolean("live", false)) {
+                player.attachViews(videoLayout, null, true, false)
+            } else {
+                val surface = VodVideoSurface(player, videoLayout) { restoreVideo(player, it) }
+                vodSurface = surface
+                surface.attach()
+                if (foreground) surface.resume()
+            }
             lastVoutWidth = 0
             lastVoutHeight = 0
             videoLayout.post { syncVideoSurfacePixels(player) }
@@ -1101,6 +1168,11 @@ class CompatibilityPlayerActivity : Activity() {
                             confirmCompatibilityStartup(player)
                         }
                         MediaPlayer.Event.Playing -> {
+                            if (vodSurface != null && (!foreground || viewerPaused)) {
+                                if (!viewerPaused) resumeAfterPause = true
+                                if (player.isPlaying) player.pause()
+                                return@post
+                            }
                             videoStartupReadiness.onPlaying()
                             preferEnglishMainAudio(player)
                             confirmCompatibilityStartup(player)
@@ -1477,7 +1549,7 @@ class CompatibilityPlayerActivity : Activity() {
         }
 
         val player = vlcPlayer
-        val position = max(0L, player?.time ?: 0L)
+        val position = max(0L, player?.time ?: if (viewerPaused) startPositionMs else 0L)
         val duration = max(0L, player?.length ?: 0L)
 
         progressBar.isEnabled = duration > 0L
@@ -1819,9 +1891,37 @@ class CompatibilityPlayerActivity : Activity() {
     }
 
     private fun togglePlayback() {
-        val player = vlcPlayer ?: return
-        if (player.isPlaying) player.pause() else player.play()
-        updatePlayPauseLabel(); showControlsTemporarily()
+        setViewerPlayback(viewerPaused || vlcPlayer?.isPlaying != true)
+    }
+
+    private fun setViewerPlayback(play: Boolean) {
+        val player = vlcPlayer
+        if (payload.optBoolean("live", false)) {
+            if (play) player?.play() else player?.pause()
+        } else {
+            viewerPaused = !play
+            resumeAfterPause = false
+            if (play) {
+                showStatus("")
+                when {
+                    player == null -> startCompatibilityPlayback()
+                    vodSurface?.canPlay == false -> {
+                        resumeAfterPause = true
+                        vodSurface?.schedule()
+                    }
+                    !player.isPlaying -> {
+                        if (!compatibilityPlaybackStarted) armStartupTimeout()
+                        player.play()
+                    }
+                }
+            } else {
+                startPositionMs = currentBookmark()
+                clearStartupTimeout()
+                if (player?.isPlaying == true) player.pause()
+            }
+        }
+        updatePlayPauseLabel()
+        showControlsTemporarily()
     }
 
     private fun updatePlayPauseLabel() {
@@ -1844,6 +1944,8 @@ class CompatibilityPlayerActivity : Activity() {
     }
 
     private fun releaseCompatibilityPlayer() {
+        vodSurface?.close()
+        vodSurface = null
         noAudioCheckGeneration += 1
         clearStartupTimeout()
         compatibilityPlaybackStarted = false
@@ -1872,7 +1974,7 @@ class CompatibilityPlayerActivity : Activity() {
             root.removeCallbacks(audioRecoveryRunnable); root.removeCallbacks(thermalRunnable)
         }
         val player = vlcPlayer
-        val positionMs = max(0L, player?.time ?: startPositionMs)
+        val positionMs = if (viewerPaused) currentBookmark() else max(0L, player?.time ?: startPositionMs)
         val durationMs = max(0L, player?.length?.takeIf { it > 0L } ?: 0L)
         val extra = JSONObject().apply {
             try {
