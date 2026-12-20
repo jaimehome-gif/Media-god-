@@ -15,6 +15,9 @@ const app = `
   import { createRoot } from "react-dom/client";
   import { PlayerProvider } from "@/components/mg/PlayerProvider";
   import FireTvRemote from "@/components/mg/FireTvRemote";
+  import { sourcePickerKeys } from "@/components/mg/FireTvScraperShelf";
+  window.addEventListener("keydown", sourcePickerKeys, true);
+  window.addEventListener("mg:native-back", sourcePickerKeys, true);
   import MediaCard from "@/components/mg/MediaCard";
   import EpisodeSelector from "@/components/mg/EpisodeSelector";
   const item = { id: 3456, tmdb_id: 3456, title: "Remote fixture", year: 2019 };
@@ -42,7 +45,7 @@ test("Installed Fire TV Play and scraper controls in Chromium", {
     define: { "import.meta.env": "{}", "process.env.NODE_ENV": '"production"' },
     logLevel: "silent",
   });
-  const css = ["index.css", "fire-tv-stable.css", "fire-tv-player-failsafe.css"]
+  const css = ["index.css", "fire-tv-stable.css", "fire-tv-player-failsafe.css", "components/mg/fireTvScraperShelf.css"]
     .map(name => readFileSync(root + "src/" + name, "utf8")).join("\n");
   const styles = await postcss([tailwindcss(root + "tailwind.config.js")]).process(css, { from: root + "src/index.css" });
   const browser = await puppeteer.launch({
@@ -59,7 +62,7 @@ test("Installed Fire TV Play and scraper controls in Chromium", {
       const errors = [];
       page.on("pageerror", e => errors.push(e.message));
       st.after(() => assert.deepEqual(errors, []));
-      await page.setViewport({ width: 1280, height: 720 });
+      await page.setViewport({ width: 960, height: 540 });
       await page.setUserAgent("Mozilla/5.0 (Linux; Android 9; AFTMM; wv) MediaGodFireTV/1.0 AmazonWebAppPlatform FireTV");
       await page.evaluateOnNewDocument(() => {
         window.bridgeCalls = [];
@@ -79,7 +82,7 @@ test("Installed Fire TV Play and scraper controls in Chromium", {
         if (req.resourceType() === "document") return req.respond({
           contentType: "text/html", body: url.origin === site
             ? '<!doctype html><html class="mg-fire-tv"><style>' + styles.css +
-              '</style><body class="mg-fire-tv"><div id="root"></div><script src="/app.js"></script></body></html>'
+              '</style><body class="mg-fire-tv mg-native-fire-tv"><div id="root"></div><script src="/app.js"></script></body></html>'
             : "<!doctype html><title>Mock video frame</title>",
         });
         const headers = {
@@ -87,6 +90,15 @@ test("Installed Fire TV Play and scraper controls in Chromium", {
           "Access-Control-Allow-Headers": "Content-Type,Authorization",
         };
         if (req.method() === "OPTIONS") return req.respond({ status: 204, headers });
+        if (url.pathname === "/functions/resolveImdb") return req.respond({
+          headers, contentType: "application/json", body: JSON.stringify({ imdb_id:"tt1234567" }),
+        });
+        if (url.hostname === "archive-addon.onrender.com" && url.pathname === "/stream/movie/tt1234567.json") {
+          const streams = [1,2].map(id => ({
+            title:"Remote fixture (2019)", url:"https://archive.org/download/fixture/film"+id+".mp4"
+          }));
+          return req.respond({ headers, contentType: "application/json", body: JSON.stringify({ streams }) });
+        }
         if (url.pathname === "/functions/getTmdbMovies") return req.respond({
           headers, contentType: "application/json",
           body: JSON.stringify({ episodes: [{ id: 78, name: "Fixture", season_number: 2, episode_number: 7 }] }),
@@ -121,6 +133,33 @@ test("Installed Fire TV Play and scraper controls in Chromium", {
         "https://vidcore.org/embed/" + (movie ? "movie/3456" : "tv/3456/2/7"));
       assert.deepEqual(await page.evaluate(() => window.bridgeCalls), ["on"]);
 
+      const names = await page.$$eval("[data-mg-index-name]", els => els.map(el => el.innerText));
+      assert.deepEqual(names, movie ? ["Torrentio","TorrentsDB","Public Domain Movies","Internet Archive"]
+        : ["Torrentio","TorrentsDB","StremSRC"]);
+      await page.waitForFunction(() => Array.from(document.querySelectorAll("[data-mg-scraper-shelf] nav button"))
+        .every(el => {
+          const r = el.getBoundingClientRect();
+          return r.left >= 0 && r.right <= innerWidth && r.bottom <= document.querySelector("iframe[data-mg-embed-iframe]").getBoundingClientRect().top;
+        }));
+      if (movie) {
+        const archive = '[data-mg-index-name="Internet Archive"]';
+        await page.focus(archive);
+        await page.keyboard.press("Enter");
+        await page.waitForSelector('[data-mg-index-result="0"]:focus');
+        await page.keyboard.press("ArrowDown");
+        await page.waitForSelector('[data-mg-index-result="1"]:focus');
+        await page.focus(provider("vidcore"));
+        await page.waitForSelector('[data-mg-index-result="1"]:focus');
+        await page.evaluate(() => window.dispatchEvent(new CustomEvent("mg:native-back", {cancelable:true})));
+        await page.waitForSelector(archive + ":focus");
+      }
+      await page.focus("[data-mg-embedded-top-fullscreen]");
+      await page.keyboard.press("Enter");
+      await page.waitForSelector('[data-mg-safe-embed-fullscreen="true"]');
+      await page.waitForFunction(() => document.querySelector("iframe[data-mg-embed-iframe]").getBoundingClientRect().height >= innerHeight - 1);
+      await page.evaluate(() => window.dispatchEvent(new CustomEvent("mg:native-back", {cancelable:true})));
+      await page.waitForSelector('[data-mg-safe-embed-fullscreen="true"]', {hidden:true});
+      await page.focus(provider("vidcore"));
       await page.keyboard.press("ArrowUp");
       await page.waitForSelector('[data-mg-embedded-open-sources="true"]:focus');
       await page.keyboard.press("Enter");

@@ -1,3 +1,5 @@
+import FireTvScraperShelf from './FireTvScraperShelf';
+import React from 'react';
 import { useEffect } from 'react';
 import { profiledLibrary, activeHouseholdProfileId } from './householdProfiles';
 import { embedHistoryEntry, saveEmbedBookmark, EMBED_HISTORY_CHANGED } from './embedWatchingHistory';
@@ -30,5 +32,5 @@ export default function EmbedWatchingTracker({ media, embed }) {
     record(document.querySelector('[data-mg-embed-iframe="true"]'));
     return () => document.removeEventListener('load', onLoad, true);
   }, [media, embed]);
-  return null;
+  return <FireTvScraperShelf media={media} />;
 }
