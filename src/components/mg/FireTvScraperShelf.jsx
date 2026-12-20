@@ -126,13 +126,12 @@ export default function FireTvScraperShelf({media}) {
     void player.play(request);
   }
   return <>
-    {createPortal(<div className="mg-indexes" role="group" aria-label="Video sources">
-      <strong>Video sources</strong>
-      {availableIndexes(media).map(name=><button type="button" key={name}
-        data-mg-index-name={name} aria-haspopup="dialog" aria-expanded={panel?.name===name}
-        onClick={event=>choose(name,event.currentTarget)}>{name}</button>)}
-      <span>☰ Menu · ◀ ▶ Choose · OK</span>
-    </div>,bar)}
+    {/* The installed remote reads nav buttons in DOM order. Continue directly after Vyla. */}
+    {createPortal(availableIndexes(media).map(name=>
+      <button type="button" key={name} data-mg-index-name={name}
+        aria-haspopup="dialog" aria-expanded={panel?.name===name}
+        onClick={event=>choose(name,event.currentTarget)}>{name}</button>
+    ),bar)}
     {panel && createPortal(<div className="mg-index-shade" onClick={close}>
       <section ref={picker} role="dialog" aria-modal="true" aria-label={panel.name+" video sources"}
         data-mg-index-dialog={panel.name} onClick={event=>event.stopPropagation()}>

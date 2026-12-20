@@ -133,25 +133,56 @@ test("Installed Fire TV Play and scraper controls in Chromium", {
         "https://vidcore.org/embed/" + (movie ? "movie/3456" : "tv/3456/2/7"));
       assert.deepEqual(await page.evaluate(() => window.bridgeCalls), ["on"]);
 
-      const names = await page.$$eval("[data-mg-index-name]", els => els.map(el => el.innerText));
-      assert.deepEqual(names, movie ? ["Torrentio","TorrentsDB","Public Domain Movies","Internet Archive"]
-        : ["Torrentio","TorrentsDB","StremSRC"]);
-      await page.waitForFunction(() => Array.from(document.querySelectorAll("[data-mg-scraper-shelf] nav button"))
-        .every(el => {
+      const vyla = '[data-mg-scraper-shelf] nav > [data-mg-vyla-test-player]';
+      const names = movie ? ["Torrentio","TorrentsDB","Public Domain Movies","Internet Archive"]
+        : ["Torrentio","TorrentsDB","StremSRC"];
+      await page.waitForSelector(vyla);
+      assert.deepEqual(await page.$eval(vyla, el => {
+        const children = Array.from(el.parentElement.children);
+        return children.slice(children.indexOf(el) + 1).map(sibling => sibling.innerText);
+      }), names);
+      await page.waitForFunction((selector, iframe) => {
+        const tab = document.querySelector(selector);
+        const row = tab.getBoundingClientRect();
+        const videoTop = document.querySelector(iframe).getBoundingClientRect().top;
+        return Array.from(tab.parentElement.querySelectorAll("button")).every(el => {
           const r = el.getBoundingClientRect();
-          return r.left >= 0 && r.right <= innerWidth && r.bottom <= document.querySelector("iframe[data-mg-embed-iframe]").getBoundingClientRect().top;
-        }));
+          return r.width > 0 && r.height > 0 && r.bottom <= videoTop &&
+            Math.abs((r.top + r.bottom) - (row.top + row.bottom)) <= 2;
+        });
+      }, {}, vyla, frame);
+      // A narrow screen can scroll horizontally. Every focused name must
+      // come into view without leaving the row or activating another player.
+      const inView = selector => page.waitForFunction(sel => {
+        const el = document.querySelector(sel);
+        if (el !== document.activeElement) return false;
+        const r = el.getBoundingClientRect();
+        const bar = el.closest("nav").getBoundingClientRect();
+        return r.left >= Math.max(0, bar.left) - 1 && r.right <= Math.min(innerWidth, bar.right) + 1;
+      }, {}, selector);
+      await page.focus(vyla);
+      await inView(vyla);
+      for (const name of names) {
+        await page.keyboard.press("ArrowRight");
+        await inView('[data-mg-index-name="' + name + '"]');
+      }
+      assert.equal(await page.$("[data-mg-index-dialog]"), null);
+      const last = '[data-mg-index-name="' + names.at(-1) + '"]';
+      await page.keyboard.press("Enter");
+      await page.waitForSelector("[data-mg-index-dialog]", { visible: true });
       if (movie) {
-        const archive = '[data-mg-index-name="Internet Archive"]';
-        await page.focus(archive);
-        await page.keyboard.press("Enter");
         await page.waitForSelector('[data-mg-index-result="0"]:focus');
         await page.keyboard.press("ArrowDown");
         await page.waitForSelector('[data-mg-index-result="1"]:focus');
         await page.focus(provider("vidcore"));
         await page.waitForSelector('[data-mg-index-result="1"]:focus');
-        await page.evaluate(() => window.dispatchEvent(new CustomEvent("mg:native-back", {cancelable:true})));
-        await page.waitForSelector(archive + ":focus");
+      }
+      await page.evaluate(() => window.dispatchEvent(new CustomEvent("mg:native-back", {cancelable:true})));
+      await page.waitForSelector("[data-mg-index-dialog]", { hidden: true });
+      await inView(last);
+      for (let i = names.length - 1; i >= 0; i--) {
+        await page.keyboard.press("ArrowLeft");
+        await inView(i ? '[data-mg-index-name="' + names[i - 1] + '"]' : vyla);
       }
       await page.focus("[data-mg-embedded-top-fullscreen]");
       await page.keyboard.press("Enter");
