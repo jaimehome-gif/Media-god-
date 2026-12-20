@@ -3,8 +3,21 @@ import { createPortal } from "react-dom";
 import { base44 } from "@/api/base44Client";
 import { usePlayer } from "./MediaPlayerProvider";
 import { isNativeFireTvEmbedRemoteAvailable } from "./nativeFireTvBridge";
+import { getPlaybackDeviceProfile } from "./mediaCompatibility";
+import { isPublicWebsiteVod, websiteTorrentCandidate, noWebsiteTorrentMatch } from "./websiteDirectMediaPolicy";
 import { ARCHIVE, availableIndexes, lookupIndex, manualPlayback } from "./fireTvSourceIndexes";
 import "./fireTvScraperShelf.css";
+
+// Keep native swipe and trackpad scrolling. A vertical mouse wheel can also
+// move along the list when a narrow browser window clips the last names.
+function scrollNames(event) {
+  const nav=event.currentTarget;
+  if (event.ctrlKey || event.shiftKey || event.deltaX || !event.deltaY || nav.scrollWidth<=nav.clientWidth) return;
+  const before=nav.scrollLeft;
+  const unit=event.deltaMode===1 ? 16 : event.deltaMode===2 ? nav.clientWidth : 1;
+  nav.scrollLeft+=event.deltaY*unit;
+  if (nav.scrollLeft!==before) event.preventDefault();
+}
 
 // This handler runs ahead of the iframe's pointer adapter. Outside an active
 // index picker, the existing player handles every remote key.
@@ -45,16 +58,27 @@ export default function FireTvScraperShelf({media}) {
   const [panel,setPanel]=useState(null);
   const pending=useRef(null), anchor=useRef(null), picker=useRef(null);
   useLayoutEffect(()=>{
-    if (!isNativeFireTvEmbedRemoteAvailable() || !availableIndexes(media).length) return;
+    if (!availableIndexes(media).length) return;
     const nav=document.querySelector('[data-mg-onlyflix-player="true"] nav[data-mg-movie-player-backups], [data-mg-onlyflix-player="true"] nav[data-mg-episode-player-backups]');
     const root=nav?.closest('[data-mg-embedded-remote-player]');
     if (!nav || !(root instanceof HTMLElement)) return;
-    root.dataset.mgScraperShelf="true";
+    const fireTv=isNativeFireTvEmbedRemoteAvailable();
+    root.dataset.mgScraperShelf=fireTv ? "fire-tv" : "shared";
+    setBar(nav);
+    // On phones and the website the player follows the row in normal flex
+    // layout. Only the fixed Fire TV video stage needs a measured offset.
+    if (!fireTv) {
+      nav.addEventListener("wheel",scrollNames,{passive:false});
+      return ()=>{
+        nav.removeEventListener("wheel",scrollNames);
+        pending.current?.abort();
+        delete root.dataset.mgScraperShelf;
+      };
+    }
     const size=()=>{
       const top=Math.ceil(nav.getBoundingClientRect().bottom)+4;
       if (top>0 && top<window.innerHeight) root.style.setProperty("--mg-video-start",top+"px");
     };
-    setBar(nav);
     const observer=typeof ResizeObserver==="function" ? new ResizeObserver(size) : null;
     observer?.observe(nav);
     const frame=requestAnimationFrame(size);
@@ -108,9 +132,12 @@ export default function FireTvScraperShelf({media}) {
       setPanel({name,items:[],message:"Search timed out. Return to the scrapers to try another."});
     },24000);
     try {
-      const items=await lookupIndex(name,media,player,(id,body)=>base44.functions.invoke(id,body),task.signal);
+      const matches=await lookupIndex(name,media,player,(id,body)=>base44.functions.invoke(id,body),task.signal);
       if (task.signal.aborted || task!==pending.current) return;
-      const empty=name!==ARCHIVE && !player.hasDebrid
+      const website=isPublicWebsiteVod({hostname:globalThis.location?.hostname,
+        profile:getPlaybackDeviceProfile(), source:media, isLive:false});
+      const items=website ? matches.filter(websiteTorrentCandidate) : matches;
+      const empty=matches.length ? noWebsiteTorrentMatch : name!==ARCHIVE && !player.hasDebrid
         ? "No direct videos found. Connect Real-Debrid or another debrid service in Settings to see torrent sources."
         : "No matching video sources found. Try another scraper.";
       setPanel({name,items,message:items.length ? "" : empty});
@@ -121,7 +148,7 @@ export default function FireTvScraperShelf({media}) {
     } finally { clearTimeout(timeout); }
   }
   function play(item) {
-    const request=manualPlayback(media,panel.items,item);
+    const request=manualPlayback(media,panel.items,item,getPlaybackDeviceProfile().nativePlayerAvailable);
     close();
     void player.play(request);
   }

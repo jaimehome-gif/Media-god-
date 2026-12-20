@@ -80,9 +80,9 @@ export async function lookupIndex(name, media, player, invoke, signal) {
   return archiveRows(await response.json(), media);
 }
 
-export function manualPlayback(media, items, selected) {
+export function manualPlayback(media, items, selected, preferNativeVlc = true) {
   if (!items.includes(selected)) throw new Error("Unknown selection");
-  const keep = item => ({...item, preferNativeVlc:true});
+  const keep = item => ({...item, preferNativeVlc});
   return {
     ...media, src:"", url:"", video_url:"", skipAddonLookup:true, skipRdLookup:true,
     verifiedPlaybackPolicy:"manual", manualSourceSelection:true, preparedEpisodeHandoff:true,
